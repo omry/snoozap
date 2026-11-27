@@ -453,7 +453,7 @@ func TestSetupFailurePreservesRegistryAndCleansOnlyOwnCredential(t *testing.T) {
 				store.data, _ = json.Marshal(registryDocument{SchemaVersion: 1, Bindings: bindings})
 				before = bytes.Clone(store.data)
 			}
-			_, err := r.Setup(context.Background(), Selection{Endpoint: f.url + "/mcp"}, open)
+			result, err := r.Setup(context.Background(), Selection{Endpoint: f.url + "/mcp"}, open)
 			if err == nil || strings.Contains(err.Error(), fixtureToken) {
 				t.Fatalf("unsafe result %v", err)
 			}
@@ -466,10 +466,31 @@ func TestSetupFailurePreservesRegistryAndCleansOnlyOwnCredential(t *testing.T) {
 			if failure == "cleanup" && !errors.Is(err, ErrCredentialCleanup) {
 				t.Fatal(err)
 			}
-			if failure == "secret write" || failure == "registry write" || failure == "cleanup" {
+			if failure == "cleanup" {
+				if result.CredentialRef == "" || result.ID != "" || result.Endpoint != "" || result.EnvironmentID != "" || result.WSLDistribution != "" || !Identifier(result.CredentialRef) {
+					t.Fatalf("cleanup failure did not return only a private credential reference: %#v", result)
+				}
+				if len(secrets.values) != 2 || secrets.deleted[0] != result.CredentialRef {
+					t.Fatal("cleanup failure lost the exact temporary credential", secrets.deleted, result)
+				}
+				if _, ok := secrets.values[result.CredentialRef]; !ok {
+					t.Fatal("temporary credential missing before retry")
+				}
+				secrets.deleteErr = nil
+				if err := secrets.Delete(context.Background(), result.CredentialRef); err != nil {
+					t.Fatal("credential cleanup retry failed", err)
+				}
+				if len(secrets.values) != 1 || bytes.Contains(store.data, []byte(result.CredentialRef)) || !bytes.Equal(secrets.values[b.CredentialRef], beforeSecret) {
+					t.Fatal("retry did not remove only the temporary credential")
+				}
+			}
+			if failure == "secret write" || failure == "registry write" {
 				if len(secrets.deleted) != 1 || secrets.deleted[0] == b.CredentialRef {
 					t.Fatal("did not clean exactly own temporary credential")
 				}
+			}
+			if failure == "cleanup" && (len(secrets.deleted) != 2 || secrets.deleted[1] != result.CredentialRef) {
+				t.Fatal("did not retry deletion of exactly the temporary credential", secrets.deleted)
 			}
 		})
 	}

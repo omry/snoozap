@@ -194,6 +194,7 @@ func (r *Registry) Setup(parent context.Context, selection Selection, open func(
 			cleanup, stop := context.WithTimeout(context.Background(), time.Second)
 			defer stop()
 			if r.Secrets.Delete(cleanup, temporaryRef) != nil {
+				binding = Binding{CredentialRef: temporaryRef}
 				err = ErrCredentialCleanup
 			}
 		}

@@ -30,6 +30,36 @@ type applicationService struct {
 	calls atomic.Int32
 }
 
+func (s *applicationService) SetupT3(ctx context.Context, r model.T3Request) (model.T3Result, error) {
+	s.calls.Add(1)
+	return model.T3Result{Session: "abcdef0123456789abcdef0123456789", State: "authorizing"}, ctx.Err()
+}
+
+func TestT3SetupStrictBoundaryAndObservationalRoundTrip(t *testing.T) {
+	s := &applicationService{Service: testEngine(t)}
+	client := NewClient(testDial(t, s))
+	defer client.Close(context.Background())
+	before, _ := s.Execute(context.Background(), model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
+	value, err := client.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: "http://127.0.0.1:3773/mcp"})
+	if err != nil || value.State != "authorizing" || s.calls.Load() != 1 {
+		t.Fatal(value, err)
+	}
+	for _, raw := range []string{`null`, `{"action":"authorize","endpoint":null}`, `{"Action":"authorize","endpoint":"http://localhost:3773/mcp"}`, `{"action":"authorize","action":"cancel"}`, `{"action":"shell"}`, `{"action":"cancel"}`, `{"action":"authorize","endpoint":"\ud800"}`, `{"action":"status","session":"abcdef0123456789abcdef0123456789","endpoint":"http://localhost:3773/mcp"}`, `{"action":"authorize","endpoint":"http://localhost:3773/mcp","command":"cmd.exe"}`} {
+		_, failure := execute(context.Background(), s, request{Operation: "t3-setup", Args: []byte(raw)})
+		if failure == nil || failure.Code != "invalid-input" {
+			t.Fatalf("admitted %s", raw)
+		}
+	}
+	after, _ := s.Snapshot(context.Background())
+	if s.calls.Load() != 1 || before.ConfigurationRevision != after.ConfigurationRevision || !before.Deadline.Equal(*after.Deadline) {
+		t.Fatal("T3 request mutated settings or timer")
+	}
+	_, failure := execute(context.Background(), testEngine(t), request{Operation: "t3-setup", Args: []byte(`{"action":"authorize","endpoint":"http://localhost:3773/mcp"}`)})
+	if failure == nil || failure.Code != "unavailable" {
+		t.Fatal(failure)
+	}
+}
+
 func (s *applicationService) SetupApplication(ctx context.Context, r model.ApplicationRequest) (model.ApplicationResult, error) {
 	s.calls.Add(1)
 	return model.ApplicationResult{Items: []string{`C:\Editor.exe`}}, ctx.Err()
