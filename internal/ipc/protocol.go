@@ -211,6 +211,16 @@ func execute(ctx context.Context, s model.Service, r request) (any, *wireError) 
 	var v any
 	var err error
 	switch r.Operation {
+	case "t3-setup":
+		var a model.T3Request
+		if decode(r.Args, &a) != nil || !a.Valid() {
+			return nil, invalid
+		}
+		setup, ok := s.(model.T3Setup)
+		if !ok {
+			return nil, &wireError{"unavailable", "T3 setup unavailable"}
+		}
+		v, err = setup.SetupT3(ctx, a)
 	case "application-setup":
 		var a model.ApplicationRequest
 		if config.ValidateJSONEncoding(r.Args) != nil || decode(r.Args, &a) != nil || !a.Valid() {
@@ -327,7 +337,7 @@ func ServeConn(ctx context.Context, conn Conn, s model.Service) {
 				return
 			}
 		} else {
-			mutation := r.Operation == "mode" || r.Operation == "monitor" || r.Operation == "config" || r.Operation == "history-clear" || r.Operation == "stop"
+			mutation := r.Operation == "mode" || r.Operation == "monitor" || r.Operation == "config" || r.Operation == "history-clear" || r.Operation == "stop" || r.Operation == "t3-setup"
 			digest := sha256.Sum256(data)
 			if prior, exists := cache[r.ID]; exists {
 				if prior.digest != digest {
@@ -506,6 +516,15 @@ func (c *Client) SetupApplication(ctx context.Context, request model.Application
 		return value, model.ErrInvalidInput
 	}
 	err := c.call(ctx, "application-setup", request, &value)
+	return value, err
+}
+
+func (c *Client) SetupT3(ctx context.Context, request model.T3Request) (model.T3Result, error) {
+	var value model.T3Result
+	if !request.Valid() {
+		return value, model.ErrInvalidInput
+	}
+	err := c.call(ctx, "t3-setup", request, &value)
 	return value, err
 }
 func (c *Client) ExportConfig(ctx context.Context) ([]byte, error) {
