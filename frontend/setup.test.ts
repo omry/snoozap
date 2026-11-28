@@ -50,6 +50,141 @@ function click(f, text) {
   const button = [...f.doc.querySelectorAll("button")].find(button => button.textContent === text);
   assert.ok(button, text); button.click();
 }
+const t3SessionID = "abcdef0123456789abcdef0123456789";
+const t3Ready = { session: t3SessionID, state: "ready", environment: "t3_verified", identity: "local-environment" };
+for (const state of ["authorizing", "ready"]) {
+  test(`T3 ${state} setup retains its controls until explicit cancellation`, async t => {
+    const f = fixture(t, async (name, args) => name === "SetupRead" ? documentValue() : args[0].action === "cancel"
+      ? { session: t3SessionID, state: "cancelled" } : { ...t3Ready, state });
+    await tick(); input(f, "Rule ID", "retained_draft"); click(f, "Add T3");
+    assert.ok(![...f.doc.querySelectorAll("button")].some(button => button.textContent === "Add application"));
+    click(f, "Authorize T3"); await tick();
+    assert.ok(![...f.doc.querySelectorAll("button")].some(button => button.textContent === "Add application"));
+    assert.ok([...f.doc.querySelectorAll("button")].some(button => button.textContent === "Cancel T3 setup"));
+    click(f, "Cancel T3 setup"); await tick(); await tick();
+    assert.ok([...f.doc.querySelectorAll("input")].some(control => control.value === "retained_draft"));
+    assert.equal(f.calls.filter(call => call.name === "SetupApply").length, 0);
+    assert.deepEqual(f.calls.filter(call => call.name === "T3Setup").map(call => call.args[0].action), ["authorize", "cancel"]);
+    click(f, "Add application"); click(f, "Cancel application selection"); click(f, "Add T3");
+    assert.ok([...f.doc.querySelectorAll("button")].some(button => button.textContent === "Authorize T3"));
+  });
+}
+for (const finish of ["cancel", "add"]) {
+  test(`application selection excludes T3 setup until ${finish} and retains the draft revision`, async t => {
+    const f = fixture(t, async (name, args) => name === "SetupRead" ? documentValue() : name === "SetupApply"
+      ? { State: { Snapshot: { configuration_revision: "owner:2" } } }
+      : args[0].action === "list" ? { items: ["C:\\Editor.exe"] } : { items: [], observation: { State: "active" } });
+    await tick(); input(f, "Rule ID", "retained_draft"); click(f, "Add application");
+    assert.ok(![...f.doc.querySelectorAll("button")].some(button => button.textContent === "Add T3"));
+    if (finish === "cancel") click(f, "Cancel application selection");
+    else {
+      click(f, "Refresh applications"); await tick(); click(f, "Test application"); await tick();
+      assert.ok(![...f.doc.querySelectorAll("button")].some(button => button.textContent === "Add T3"));
+      click(f, "Add application rule to draft");
+    }
+    assert.equal(f.calls.filter(call => call.name === "T3Setup" || call.name === "SetupApply").length, 0);
+    assert.ok([...f.doc.querySelectorAll("input")].some(control => control.value === "retained_draft"));
+    click(f, "Add T3"); click(f, "Cancel T3 setup"); await tick();
+    f.doc.getElementById("save-configuration").click(); await tick(); await tick();
+    const apply = f.calls.find(call => call.name === "SetupApply");
+    assert.equal(apply.args[1], "owner:1");
+    const cfg = JSON.parse(apply.args[0]);
+    assert.equal(cfg.rules[0].id, "retained_draft");
+    assert.equal(Boolean(cfg.probes.application_1), finish === "add");
+  });
+}
+test("T3 authorization and observational Test add a verified enabled draft and save with the current revision", async t => {
+  const f = fixture(t, async (name, args) => {
+    if (name === "SetupRead") return documentValue();
+    if (name === "SetupApply") return { State: { Snapshot: { configuration_revision: "owner:2" } } };
+    return args[0].action === "cancel" ? { session: t3SessionID, state: "saved" } : args[0].action === "test" ? { ...t3Ready, observation: { State: "active" } } : t3Ready;
+  });
+  await tick(); click(f, "Add T3");
+  input(f, "T3 WSL distribution (empty for Windows)", "Ubuntu");
+  input(f, "After a T3 error", "release_after");
+  click(f, "Authorize T3"); await tick(); click(f, "Add T3 rule to draft");
+  assert.match(f.doc.body.textContent, /Test T3 first/);
+  click(f, "Test T3"); await tick();
+  assert.match(f.doc.body.textContent, /Test changed no settings or sleep request/);
+  click(f, "Add T3 rule to draft");
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 0);
+  f.doc.getElementById("save-configuration").click(); await tick(); await tick();
+  const apply = f.calls.find(c => c.name === "SetupApply"), cfg = JSON.parse(apply.args[0]);
+  assert.equal(apply.args[1], "owner:1"); assert.match(apply.args[0], /9007199254740993\.125/);
+  assert.equal(cfg.probes.t3_1.local_environment, "t3_verified"); assert.equal(cfg.probes.t3_1.enabled, true);
+  assert.equal(cfg.probes.t3_1.on_error, "release_after");
+  assert.deepEqual(cfg.rules.at(-1), { id: "t3_1", enabled: true, when: { probe: "t3_1" } });
+  assert.deepEqual(f.calls.filter(c => c.name === "T3Setup").map(c => c.args[0]), [
+    { action: "authorize", endpoint: "http://127.0.0.1:3773/mcp", distribution: "Ubuntu" },
+    { action: "test", session: t3SessionID }, { action: "cancel", session: t3SessionID }
+  ]);
+});
+test("T3 unknown activity cannot enter the draft; cancellation requests cleanup without applying", async t => {
+  const f = fixture(t, async (name, args) => name === "SetupRead" ? documentValue() : args[0].action === "cancel" ? { session: t3SessionID, state: "cancelled" } : args[0].action === "test" ? { ...t3Ready, observation: { State: "unknown" } } : t3Ready);
+  await tick(); input(f, "Rule ID", "unsaved"); click(f, "Add T3"); click(f, "Authorize T3"); await tick();
+  click(f, "Test T3"); await tick(); assert.match(f.doc.body.textContent, /Activity unknown/);
+  click(f, "Add T3 rule to draft"); assert.match(f.doc.body.textContent, /Test T3 first/);
+  click(f, "Cancel T3 setup"); await tick();
+  assert.ok([...f.doc.querySelectorAll("input")].some(control => control.value === "unsaved"));
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 0);
+  assert.equal(f.calls.filter(c => c.name === "T3Setup").at(-1).args[0].action, "cancel");
+});
+test("T3 late sign-in after cancellation is cleaned and never creates a rule", async t => {
+  let finish;
+  const f = fixture(t, async (name, args) => name === "SetupRead" ? documentValue() : args[0].action === "authorize" ? new Promise(resolve => { finish = resolve; }) : { session: t3SessionID, state: "cancelled" });
+  await tick(); click(f, "Add T3"); click(f, "Authorize T3"); click(f, "Cancel T3 setup"); await tick();
+  finish(t3Ready); await tick(); await tick();
+  assert.equal(f.calls.filter(c => c.name === "T3Setup").at(-1).args[0].action, "cancel");
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 0);
+  assert.ok(!f.doc.body.textContent.includes("Verified local environment"));
+});
+test("T3 stale apply retains the draft, cleans temporary authorization and never retries a save", async t => {
+  const f = fixture(t, async (name, args) => {
+    if (name === "SetupRead") return documentValue();
+    if (name === "SetupApply") throw Error("changed elsewhere");
+    return args[0].action === "cancel" ? { session: t3SessionID, state: "cancelled" } : args[0].action === "test" ? { ...t3Ready, observation: { State: "inactive" } } : t3Ready;
+  });
+  await tick(); click(f, "Add T3"); click(f, "Authorize T3"); await tick(); click(f, "Test T3"); await tick(); click(f, "Add T3 rule to draft");
+  f.doc.getElementById("save-configuration").click(); await tick(); await tick();
+  assert.match(f.doc.getElementById("setup-message").textContent, /draft is retained/);
+  assert.ok(f.doc.body.textContent.includes("t3_1"));
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 1);
+  assert.equal(f.calls.filter(c => c.name === "T3Setup").at(-1).args[0].action, "cancel");
+  assert.equal(f.doc.getElementById("save-configuration").disabled, true);
+  click(f, "Add T3"); assert.match(f.doc.getElementById("setup-message").textContent, /Discard drafts and reload/);
+  f.doc.getElementById("configuration").dispatchEvent(new f.dom.window.Event("submit", { cancelable: true })); await tick();
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 1);
+  click(f, "Discard drafts and reload"); await tick();
+  assert.equal(f.doc.getElementById("save-configuration").disabled, false);
+});
+test("T3 cancellation retains its session until the owner confirms a terminal cleanup result", async t => {
+  let cancellations = 0;
+  const f = fixture(t, async (name, args) => name === "SetupRead" ? documentValue() : args[0].action === "cancel" ? { session: t3SessionID, state: ++cancellations === 1 ? "authorizing" : "cancelled" } : t3Ready);
+  await tick(); click(f, "Add T3"); click(f, "Authorize T3"); await tick();
+  click(f, "Cancel T3 setup"); await tick(); assert.match(f.doc.body.textContent, /Cleanup unavailable/);
+  click(f, "Cancel T3 setup"); await tick(); assert.equal(cancellations, 2);
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 0);
+});
+test("a confirmed T3 save stays confirmed when its later cleanup response is unavailable", async t => {
+  const f = fixture(t, async (name, args) => {
+    if (name === "SetupRead") return documentValue();
+    if (name === "SetupApply") return { State: { Snapshot: { configuration_revision: "owner:2" } } };
+    if (args[0].action === "cancel") throw Error("unavailable");
+    return args[0].action === "test" ? { ...t3Ready, observation: { State: "active" } } : t3Ready;
+  });
+  await tick(); click(f, "Add T3"); click(f, "Authorize T3"); await tick(); click(f, "Test T3"); await tick(); click(f, "Add T3 rule to draft");
+  f.doc.getElementById("save-configuration").click(); await tick(); await tick();
+  assert.match(f.doc.getElementById("setup-message").textContent, /^Configuration saved\. T3 cleanup is unconfirmed/);
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 1);
+});
+test("T3 refused sign-in and failed cleanup remain visible and cleanup is explicitly retryable", async t => {
+  let cancellations = 0;
+  const f = fixture(t, async (name, args) => name === "SetupRead" ? documentValue() : args[0].action === "cancel" ? { session: t3SessionID, state: ++cancellations === 1 ? "cleanup-failed" : "cancelled" } : { session: t3SessionID, state: "failed" });
+  await tick(); click(f, "Add T3"); click(f, "Authorize T3"); await tick(); assert.match(f.doc.body.textContent, /refused, failed or expired/);
+  click(f, "Cancel T3 setup"); await tick(); assert.match(f.doc.body.textContent, /Cleanup unavailable/);
+  click(f, "Cancel T3 setup"); await tick(); assert.equal(cancellations, 2);
+  assert.equal(f.calls.filter(c => c.name === "SetupApply").length, 0);
+});
 test("application selection and Test add one enabled WSL draft rule without applying or rounding other probes", async t => {
   const f = fixture(t, async (name, args) => {
     if (name === "SetupRead") return documentValue();

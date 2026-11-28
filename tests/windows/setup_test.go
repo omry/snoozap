@@ -5,12 +5,15 @@ package windows_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omry/snoozap/frontend"
 	"github.com/omry/snoozap/internal/app"
 	"github.com/omry/snoozap/internal/config"
@@ -31,11 +35,600 @@ import (
 	"github.com/omry/snoozap/internal/ipc"
 	"github.com/omry/snoozap/internal/model"
 	native "github.com/omry/snoozap/internal/platform/windows"
+	t3probe "github.com/omry/snoozap/internal/probe/t3"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/w32"
 )
 
 const setupConfiguration = `{"schema_version":1,"probes":{"http":{"type":"http","enabled":false,"url":"http://127.0.0.1:8080/private","pointer":"/count","operator":"equals","value":9007199254740993.125,"credential_headers":{"Authorization":"opaque-ref"}},"app":{"type":"process","enabled":false,"name":"Editor.exe","on_error":"release_after","on_startup_unknown":"hold"},"t3":{"type":"t3","enabled":false,"local_environment":"existing"}},"rules":[{"id":"nested","enabled":false,"when":{"all":[{"probe":"http"},{"not":{"any":[{"probe":"app"},{"probe":"t3"}]}}]}}],"settings":{"monitoring":true,"battery":{"ac_only":false,"floor_percent":20,"resume_percent":25}}}`
+
+// This loopback fixture exercises the actual system-browser PKCE callback and
+// current-user credential store. It has no connection to the user's T3 server.
+func setupT3Endpoint(t *testing.T, scenario string) (string, *atomic.Int32) {
+	t.Helper()
+	var endpoint, challenge, redirect string
+	var mu sync.Mutex
+	visits := new(atomic.Int32)
+	server := mcp.NewServer(&mcp.Implementation{Name: "SnooZap setup acceptance", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "t3_environment_read", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		platform := "windows"
+		if scenario == "identity" {
+			platform = "linux"
+		}
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"environmentId": "fixture-local", "platform": map[string]any{"os": platform}}}, nil
+	})
+	server.AddTool(&mcp.Tool{Name: "t3_thread_list", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if scenario == "unknown" {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "Fixture activity unavailable"}}}, nil
+		}
+		return &mcp.CallToolResult{StructuredContent: map[string]any{"projectId": nil, "currentThreadId": nil, "threads": []any{}, "nextCursor": nil, "total": 0}}, nil
+	})
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{JSONResponse: true})
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Log("isolated T3 fixture request", r.Method, r.URL.Path)
+		write := func(v any) { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(v) }
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource/mcp":
+			write(map[string]any{"resource": endpoint + "/mcp", "authorization_servers": []string{endpoint}, "scopes_supported": []string{"orchestration:read"}, "bearer_methods_supported": []string{"header"}})
+		case "/.well-known/oauth-authorization-server":
+			write(map[string]any{"issuer": endpoint, "authorization_endpoint": endpoint + "/authorize", "token_endpoint": endpoint + "/token", "registration_endpoint": endpoint + "/register", "scopes_supported": []string{"orchestration:read"}, "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}})
+		case "/register":
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			body["client_id"] = "fixture-client"
+			write(body)
+		case "/authorize":
+			visits.Add(1)
+			if scenario == "timeout" || scenario == "close" || scenario == "cancel-pending" {
+				_, _ = io.WriteString(w, "Isolated SnooZap acceptance is waiting for cancellation.")
+				return
+			}
+			q := r.URL.Query()
+			if q.Get("scope") != "orchestration:read" || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			mu.Lock()
+			challenge, redirect = q.Get("code_challenge"), q.Get("redirect_uri")
+			mu.Unlock()
+			callback, err := url.Parse(q.Get("redirect_uri"))
+			if err != nil {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			v := callback.Query()
+			v.Set("state", q.Get("state"))
+			if scenario == "refuse" {
+				v.Set("error", "access_denied")
+			} else {
+				v.Set("code", "fixture-code")
+			}
+			callback.RawQuery = v.Encode()
+			http.Redirect(w, r, callback.String(), http.StatusFound)
+		case "/token":
+			_ = r.ParseForm()
+			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			mu.Lock()
+			valid := base64.RawURLEncoding.EncodeToString(sum[:]) == challenge && r.Form.Get("redirect_uri") == redirect
+			mu.Unlock()
+			if !valid || r.Form.Get("code") != "fixture-code" {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			write(map[string]any{"access_token": "setup-fixture-only", "token_type": "Bearer", "expires_in": 3600, "scope": "orchestration:read"})
+		case "/mcp":
+			if r.Header.Get("Authorization") != "Bearer setup-fixture-only" {
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+endpoint+`/.well-known/oauth-protected-resource/mcp"`)
+				http.Error(w, "authorize", 401)
+				return
+			}
+			mcpHandler.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	endpoint = httpServer.URL
+	t.Cleanup(httpServer.Close)
+	return endpoint + "/mcp", visits
+}
+
+func TestNativeT3DesktopAuthorizationDirectAndAttached(t *testing.T) {
+	requireNative(t)
+	if os.Getenv("SNOOZAP_T3_BROWSER_ACCEPTANCE") != "1" {
+		t.Skip("explicit isolated system-browser acceptance")
+	}
+	for _, attached := range []bool{false, true} {
+		for _, disposition := range []string{"cancel", "stale", "save", "save-close-recovered", "save-close-denied", "refuse", "identity", "storage", "close", "cancel-pending", "cleanup", "stop", "untested", "unknown"} {
+			t.Run(fmt.Sprintf("attached=%t/%s", attached, disposition), func(t *testing.T) {
+				savedBinding := disposition == "save" || disposition == "save-close-recovered" || disposition == "save-close-denied"
+				dir := t.TempDir()
+				service, err := app.Start(context.Background(), dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if service != nil {
+						_ = service.Close(context.Background())
+					}
+				}()
+				var target model.Service = service
+				var client *ipc.Client
+				if attached {
+					client = ipc.NewClient(ipc.Dial)
+					defer func() { _ = client.Close(context.Background()) }()
+					target = client
+				}
+				var setup model.T3Setup = target.(model.T3Setup)
+				before, err := target.Execute(context.Background(), model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
+				if err != nil {
+					t.Fatal(err)
+				}
+				endpoint, visits := setupT3Endpoint(t, disposition)
+				if savedBinding {
+					t.Cleanup(func() {
+						data, err := native.LoadT3Bindings(dir)
+						if err != nil {
+							t.Errorf("load fixture bindings for deferred cleanup: %v", err)
+							return
+						}
+						if len(data) == 0 {
+							return
+						}
+						var inventory struct {
+							Bindings []struct {
+								ID            string `json:"id"`
+								Endpoint      string `json:"endpoint"`
+								EnvironmentID string `json:"environment_id"`
+							} `json:"bindings"`
+						}
+						if json.Unmarshal(data, &inventory) != nil {
+							t.Error("decode fixture bindings for deferred cleanup")
+							return
+						}
+						registry := t3Registry(dir)
+						for _, binding := range inventory.Bindings {
+							if binding.Endpoint != endpoint || binding.EnvironmentID != "fixture-local" {
+								continue
+							}
+							if err := registry.RemoveUnused(context.Background(), binding.ID, nil); err != nil {
+								t.Errorf("remove fixture binding %q after assertion: %v", binding.ID, err)
+							}
+						}
+					})
+				}
+				if disposition == "storage" {
+					if err := native.SaveT3Bindings(dir, []byte(`{"schema_version":1,"bindings":[]}`)); err != nil {
+						t.Fatal(err)
+					}
+					file := filepath.Join(dir, "environments.json")
+					if err := os.Chmod(file, 0400); err != nil {
+						t.Fatal(err)
+					}
+					defer os.Chmod(file, 0600)
+				}
+				for _, bad := range []string{"http://remote.test:3773/mcp", "http://127.0.0.1:3773/other"} {
+					if _, err := setup.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: bad}); err == nil {
+						t.Fatal("remote or wrong resource accepted")
+					}
+				}
+				value, err := setup.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: endpoint})
+				if err != nil || value.State != "authorizing" {
+					t.Fatal(value, err)
+				}
+				if _, err := setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: strings.Repeat("0", 32)}); err == nil {
+					t.Fatal("foreign session accepted")
+				}
+				deadline := time.Now().Add(20 * time.Second)
+				if disposition == "close" || disposition == "cancel-pending" {
+					for visits.Load() == 0 && time.Now().Before(deadline) {
+						time.Sleep(50 * time.Millisecond)
+					}
+					if visits.Load() != 1 {
+						t.Fatal("system browser was not observed before owner shutdown")
+					}
+					if disposition == "cancel-pending" {
+						value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "cancel", Session: value.Session})
+						if err != nil || value.State != "cancelled" {
+							t.Fatal("cancellation did not confirm the owner's terminal state", value, err)
+						}
+						if data, err := native.LoadT3Bindings(dir); err != nil || len(data) != 0 {
+							t.Fatal("cancelled sign-in retained binding data", err)
+						}
+						return
+					}
+					if err := service.Close(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: value.Session}); err == nil {
+						t.Fatal("closed owner retained authorization")
+					}
+					return
+				}
+				for value.State == "authorizing" && time.Now().Before(deadline) {
+					time.Sleep(50 * time.Millisecond)
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: value.Session})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if visits.Load() != 1 {
+					t.Fatal("system browser did not visit the isolated authorization endpoint", value.State)
+				}
+				if disposition == "refuse" || disposition == "identity" || disposition == "storage" {
+					if value.State != "failed" {
+						t.Fatal(value)
+					}
+					after, _ := target.Snapshot(context.Background())
+					if after.ConfigurationRevision != before.ConfigurationRevision || !after.Deadline.Equal(*before.Deadline) {
+						t.Fatal("failure changed settings/timer")
+					}
+					if disposition == "identity" && value.Failure != "identity" {
+						t.Fatal("identity mismatch unclassified", value.Failure)
+					}
+					return
+				}
+				if value.State != "ready" || value.Identity != "fixture-local" {
+					t.Fatal("verified authorization unavailable", value.State, value.Failure)
+				}
+				binding := value.Environment
+				if disposition != "untested" {
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "test", Session: value.Session})
+					expected := model.Inactive
+					if disposition == "unknown" {
+						expected = model.Unknown
+					}
+					if err != nil || value.Observation == nil || value.Observation.State != expected {
+						t.Fatal("one-shot T3 Test", value, err)
+					}
+				}
+				after, _ := target.Snapshot(context.Background())
+				if after.ConfigurationRevision != before.ConfigurationRevision || !after.Deadline.Equal(*before.Deadline) {
+					t.Fatal("authorization or Test mutated config/timer")
+				}
+				cfg := config.Empty()
+				cfg.Probes["t3"] = config.Probe{Type: "t3", Enabled: true, LocalEnvironment: binding, IntervalMS: 5000, TimeoutMS: 2000, OnError: "retain", OnStartupUnknown: "wait", GraceSeconds: 60}
+				cfg.Rules = []config.Rule{{ID: "t3", Enabled: true, When: config.Expression{Probe: "t3"}}}
+				if disposition == "cancel" {
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "cancel", Session: value.Session})
+					if err != nil || value.State != "cancelled" {
+						t.Fatal(value, err)
+					}
+				} else if disposition == "stop" {
+					if _, err := target.Execute(context.Background(), model.Command{Operation: "stop"}); err != nil {
+						t.Fatal(err)
+					}
+					data, err := native.LoadT3Bindings(dir)
+					if err != nil || !bytes.Contains(data, []byte(`"bindings":[]`)) {
+						t.Fatal("stopped owner retained temporary binding", err)
+					}
+					if _, err := setup.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: endpoint}); err == nil {
+						t.Fatal("stopped owner admitted sign-in")
+					}
+					return
+				} else if disposition == "cleanup" {
+					file := filepath.Join(dir, "environments.json")
+					if err := os.Chmod(file, 0400); err != nil {
+						t.Fatal(err)
+					}
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "cancel", Session: value.Session})
+					if err != nil || value.State != "cleanup-failed" {
+						t.Fatal("cleanup failure was hidden", value, err)
+					}
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: value.Session})
+					if err != nil || value.State != "cleanup-failed" {
+						t.Fatal("pending cleanup was not retained", value, err)
+					}
+					if _, err := setup.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: endpoint}); err == nil {
+						t.Fatal("replacement authorization was admitted during cleanup")
+					}
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: value.Session})
+					if err != nil || value.State != "cleanup-failed" {
+						t.Fatal("pending cleanup did not survive rejected replacement", value, err)
+					}
+					data, err := native.LoadT3Bindings(dir)
+					if err != nil {
+						t.Fatal("pending cleanup lost its binding inventory", err)
+					}
+					var document map[string]json.RawMessage
+					var bindings []map[string]string
+					if json.Unmarshal(data, &document) != nil || json.Unmarshal(document["bindings"], &bindings) != nil || len(bindings) != 1 || bindings[0]["id"] != binding {
+						t.Fatal("pending cleanup changed active binding inventory", string(data))
+					}
+					pendingSnapshot, err := target.Snapshot(context.Background())
+					if err != nil || pendingSnapshot.ConfigurationRevision != before.ConfigurationRevision || !pendingSnapshot.Deadline.Equal(*before.Deadline) {
+						t.Fatal("pending cleanup changed config or timer", err)
+					}
+					if err := os.Chmod(file, 0600); err != nil {
+						t.Fatal(err)
+					}
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "cancel", Session: value.Session})
+					if err != nil || value.State != "cancelled" {
+						t.Fatal("cleanup retry failed", value, err)
+					}
+				} else {
+					revision := before.ConfigurationRevision
+					if disposition == "stale" {
+						revision = "stale"
+					}
+					_, err = target.Execute(context.Background(), model.Command{Operation: "config", Configuration: &cfg, ConfigurationRevision: &revision})
+					if (err != nil) != (disposition == "stale" || disposition == "untested" || disposition == "unknown") {
+						t.Fatal("apply disposition", err)
+					}
+					value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: value.Session})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if savedBinding && value.State != "saved" || (disposition == "stale" || disposition == "untested" || disposition == "unknown") && value.State != "cancelled" {
+						t.Fatal(value)
+					}
+				}
+				data, err := native.LoadT3Bindings(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var document map[string]json.RawMessage
+				if json.Unmarshal(data, &document) != nil {
+					t.Fatal("invalid binding store")
+				}
+				var bindings []map[string]string
+				if json.Unmarshal(document["bindings"], &bindings) != nil {
+					t.Fatal("invalid bindings")
+				}
+				if savedBinding {
+					type bindingRecord struct {
+						ID            string `json:"id"`
+						CredentialRef string `json:"credential_ref"`
+					}
+					loadBindings := func() []bindingRecord {
+						data, err := native.LoadT3Bindings(dir)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var document struct {
+							Bindings []bindingRecord `json:"bindings"`
+						}
+						if len(data) == 0 {
+							return nil
+						}
+						if json.Unmarshal(data, &document) != nil {
+							t.Fatal("invalid T3 binding inventory")
+						}
+						return document.Bindings
+					}
+					checkCredential := func(ref string, present bool) {
+						secret, err := native.NewCredentials().Read(context.Background(), ref)
+						if present && err != nil {
+							t.Fatal("protected credential missing", err)
+						}
+						if !present && err == nil {
+							clear(secret)
+							t.Fatal("protected credential remained after final reference removal")
+						}
+						clear(secret)
+					}
+					if len(bindings) != 1 || bindings[0]["id"] != binding {
+						t.Fatal("saved binding lost")
+					}
+					originalCredentialRef := bindings[0]["credential_ref"]
+					checkCredential(originalCredentialRef, true)
+
+					shared := config.Empty()
+					sharedProbe := cfg.Probes["t3"]
+					shared.Probes["t3"] = sharedProbe
+					sharedProbe.Enabled = false
+					shared.Probes["t3_shared"] = sharedProbe
+					shared.Rules = []config.Rule{
+						{ID: "t3", Enabled: true, When: config.Expression{Probe: "t3"}},
+						{ID: "t3_shared", Enabled: false, When: config.Expression{Probe: "t3_shared"}},
+					}
+					applyConfig := func(configuration config.Config) model.Snapshot {
+						current, err := target.Snapshot(context.Background())
+						if err != nil {
+							t.Fatal(err)
+						}
+						revision := current.ConfigurationRevision
+						if _, err := target.Execute(context.Background(), model.Command{Operation: "config", Configuration: &configuration, ConfigurationRevision: &revision}); err != nil {
+							t.Fatal("revision-protected configuration save", err)
+						}
+						after, err := target.Snapshot(context.Background())
+						if err != nil {
+							t.Fatal(err)
+						}
+						return after
+					}
+					applyConfig(shared)
+					sharedOnly := config.Empty()
+					sharedOnlyProbe := cfg.Probes["t3"]
+					sharedOnlyProbe.Enabled = false
+					sharedOnly.Probes["t3_shared"] = sharedOnlyProbe
+					sharedOnly.Rules = []config.Rule{{ID: "t3_shared", Enabled: false, When: config.Expression{Probe: "t3_shared"}}}
+					applyConfig(sharedOnly)
+					remaining := loadBindings()
+					if len(remaining) != 1 || remaining[0].ID != binding {
+						t.Fatal("shared T3 reference lost its binding", remaining)
+					}
+					checkCredential(originalCredentialRef, true)
+
+					var second model.T3Result
+					deadline := time.Now().Add(5 * time.Second)
+					for {
+						second, err = setup.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: endpoint})
+						if err == nil {
+							break
+						}
+						if !errors.Is(err, model.ErrUnavailable) || time.Now().After(deadline) {
+							t.Fatal("second authorization was not admitted while the saved binding remained referenced", err)
+						}
+						time.Sleep(25 * time.Millisecond)
+					}
+					if second.State != "authorizing" {
+						t.Fatal("second authorization did not start", second)
+					}
+					deadline = time.Now().Add(20 * time.Second)
+					for second.State == "authorizing" && time.Now().Before(deadline) {
+						time.Sleep(50 * time.Millisecond)
+						second, err = setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: second.Session})
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if second.State != "ready" || second.Environment == binding || visits.Load() != 2 {
+						t.Fatal("second authorization did not produce an independent binding", second, visits.Load())
+					}
+					second, err = setup.SetupT3(context.Background(), model.T3Request{Action: "test", Session: second.Session})
+					if err != nil || second.Observation == nil || second.Observation.State != model.Inactive {
+						t.Fatal("second binding test", second, err)
+					}
+					second, err = setup.SetupT3(context.Background(), model.T3Request{Action: "cancel", Session: second.Session})
+					if err != nil || second.State != "cancelled" {
+						t.Fatal("second authorization did not cancel independently", second, err)
+					}
+					remaining = loadBindings()
+					if len(remaining) != 1 || remaining[0].ID != binding {
+						t.Fatal("cancelling the second authorization changed the saved binding", remaining)
+					}
+					checkCredential(originalCredentialRef, true)
+
+					if attached {
+						if err := client.Close(context.Background()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := service.Close(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					service, err = app.Start(context.Background(), dir)
+					if err != nil {
+						t.Fatal("restart owner with saved T3 binding", err)
+					}
+					target = service
+					if attached {
+						client = ipc.NewClient(ipc.Dial)
+						target = client
+					}
+					setup = target.(model.T3Setup)
+					restarted, err := target.Execute(context.Background(), model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
+					if err != nil || restarted.Deadline == nil {
+						t.Fatal("restart manual mode", restarted, err)
+					}
+					before = restarted
+					empty := config.Empty()
+					file := filepath.Join(dir, "environments.json")
+					if err := os.Chmod(file, 0400); err != nil {
+						t.Fatal("prepare saved-binding cleanup failure", err)
+					}
+					defer os.Chmod(file, 0600)
+					pending := applyConfig(empty)
+					if pending.Deadline == nil || !pending.Deadline.Equal(*restarted.Deadline) {
+						t.Fatal("failed saved-binding cleanup changed the manual deadline", pending)
+					}
+					remaining = loadBindings()
+					if len(remaining) != 1 || remaining[0].ID != binding {
+						t.Fatal("failed saved-binding cleanup was not retained for retry", remaining)
+					}
+					if disposition == "save-close-denied" {
+						if attached {
+							if err := client.Close(context.Background()); err != nil {
+								t.Fatal("close attached client before owner shutdown", err)
+							}
+						}
+						if err := service.Close(context.Background()); !errors.Is(err, t3probe.ErrCredentialCleanup) {
+							t.Fatal("continued saved-binding cleanup denial was hidden at close", err)
+						}
+						remaining = loadBindings()
+						if len(remaining) != 1 || remaining[0].ID != binding {
+							t.Fatal("denied shutdown cleanup lost the pending binding", remaining)
+						}
+						if err := os.Chmod(file, 0600); err != nil {
+							t.Fatal("restore saved-binding registry", err)
+						}
+						if err := service.Close(context.Background()); err != nil {
+							t.Fatal("same owner did not retry pending cleanup after access recovery", err)
+						}
+					} else if disposition == "save-close-recovered" {
+						if attached {
+							if err := client.Close(context.Background()); err != nil {
+								t.Fatal("close attached client before owner shutdown", err)
+							}
+						}
+						if err := os.Chmod(file, 0600); err != nil {
+							t.Fatal("restore saved-binding registry", err)
+						}
+						if err := service.Close(context.Background()); err != nil {
+							t.Fatal("graceful close did not retry pending cleanup after access recovery", err)
+						}
+					} else {
+						if err := os.Chmod(file, 0600); err != nil {
+							t.Fatal("restore saved-binding registry", err)
+						}
+						applyConfig(empty)
+						removed, err := target.Snapshot(context.Background())
+						if err != nil || removed.Deadline == nil || !removed.Deadline.Equal(*restarted.Deadline) {
+							t.Fatal("saved-binding config retry changed the manual deadline", removed, err)
+						}
+					}
+					if remaining = loadBindings(); len(remaining) != 0 {
+						t.Fatal("graceful close retained the unreferenced binding", remaining)
+					}
+					checkCredential(originalCredentialRef, false)
+				} else if len(bindings) != 0 {
+					t.Fatal("temporary binding retained")
+				}
+				if !savedBinding {
+					after, _ = target.Snapshot(context.Background())
+					if !after.Deadline.Equal(*before.Deadline) {
+						t.Fatal("final apply changed manual timer")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNativeT3AuthorizationDeadline(t *testing.T) {
+	requireNative(t)
+	if os.Getenv("SNOOZAP_T3_BROWSER_ACCEPTANCE") != "1" {
+		t.Skip("explicit isolated system-browser acceptance")
+	}
+	dir := t.TempDir()
+	service, err := app.Start(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close(context.Background())
+	before, err := service.Execute(context.Background(), model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, visits := setupT3Endpoint(t, "timeout")
+	setup := service.(model.T3Setup)
+	started := time.Now()
+	value, err := setup.SetupT3(context.Background(), model.T3Request{Action: "authorize", Endpoint: endpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value.State == "authorizing" && time.Since(started) < 130*time.Second {
+		time.Sleep(100 * time.Millisecond)
+		value, err = setup.SetupT3(context.Background(), model.T3Request{Action: "status", Session: value.Session})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if value.State != "cancelled" || visits.Load() != 1 || time.Since(started) < 115*time.Second {
+		t.Fatal("two-minute sign-in deadline", value.State, visits.Load(), time.Since(started))
+	}
+	after, _ := service.Snapshot(context.Background())
+	if after.ConfigurationRevision != before.ConfigurationRevision || !after.Deadline.Equal(*before.Deadline) {
+		t.Fatal("timeout changed configuration/timer")
+	}
+	data, err := native.LoadT3Bindings(dir)
+	if err != nil || len(data) != 0 {
+		t.Fatal("timeout retained temporary bindings", err)
+	}
+}
 
 func setupConfig(t *testing.T) config.Config {
 	t.Helper()
@@ -57,6 +650,17 @@ func (s setupApplicationService) SetupApplication(ctx context.Context, request m
 		value.Items = []string{`C:\fixture\Editor.exe`}
 	case "test":
 		value.Observation = &model.Observation{State: model.Active}
+	}
+	return value, ctx.Err()
+}
+
+func (s setupApplicationService) SetupT3(ctx context.Context, request model.T3Request) (model.T3Result, error) {
+	value := model.T3Result{Session: "abcdef0123456789abcdef0123456789", State: "ready", Environment: "t3_fixture", Identity: "fixture-local"}
+	if request.Action == "test" {
+		value.Observation = &model.Observation{State: model.Active}
+	}
+	if request.Action == "cancel" {
+		value.State = "saved"
 	}
 	return value, ctx.Err()
 }
@@ -582,7 +1186,7 @@ func TestSetupClearSerializesWithModesAndCancelsWithController(t *testing.T) {
 }
 
 func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
-	for _, method := range []string{"SetupRead", "SetupApply", "HistoryRead", "HistoryClear", "ApplicationSetup"} {
+	for _, method := range []string{"SetupRead", "SetupApply", "HistoryRead", "HistoryClear", "ApplicationSetup", "T3Setup"} {
 		for _, origin := range []string{"http://wails.localhost", "null", "http://localhost", "https://evil.test"} {
 			for _, arityOK := range []bool{true, false} {
 				args := []any{}
@@ -591,6 +1195,9 @@ func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
 				}
 				if method == "ApplicationSetup" {
 					args = append(args, model.ApplicationRequest{Action: "list"})
+				}
+				if method == "T3Setup" {
+					args = append(args, model.T3Request{Action: "authorize", Endpoint: "http://127.0.0.1:3773/mcp"})
 				}
 				if !arityOK {
 					args = append(args, "extra")
@@ -660,6 +1267,129 @@ func TestNativeSetupBundledRulesSettingsHistory(t *testing.T) {
 	t.Log(string(out))
 }
 
+func TestNativeT3BundledWebviewAndSystemBrowser(t *testing.T) {
+	requireNative(t)
+	if os.Getenv("SNOOZAP_T3_BROWSER_ACCEPTANCE") != "1" {
+		t.Skip("explicit isolated system-browser acceptance")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSetupWebviewFixtureChild$", "-test.v", "-test.timeout=45s")
+	cmd.Env = append(os.Environ(), "SNOOZAP_SETUP_FIXTURE=1", "SNOOZAP_T3_WEBVIEW_FIXTURE=1", "SNOOZAP_SETUP_FIXTURE_DATA="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("T3_WEBVIEW_NATIVE_PASSED")) {
+		t.Fatalf("T3 native WebView: %v\n%s", err, out)
+	}
+	t.Log(string(out))
+}
+
+func t3SetupWebview(t *testing.T) {
+	service, err := app.Start(context.Background(), os.Getenv("SNOOZAP_SETUP_FIXTURE_DATA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := desktop.NewController(context.Background(), service, func(desktop.State) {})
+	defer controller.Close()
+	bridge := desktop.NewStatusBridge(controller)
+	endpoint, visits := setupT3Endpoint(t, "success")
+	encoded, _ := json.Marshal(endpoint)
+	results := make(chan string, 2)
+	assets := frontend.Handler()
+	a := application.New(application.Options{Name: "SnooZap isolated T3 acceptance", Services: []application.Service{application.NewService(bridge)}, Windows: application.WindowsOptions{WndClass: "SnooZapIsolatedT3SetupFixture", WebviewUserDataPath: filepath.Join(os.Getenv("SNOOZAP_SETUP_FIXTURE_DATA"), "webview")}, Assets: application.AssetOptions{Middleware: func(next http.Handler) http.Handler {
+		return desktop.StatusMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/wails/runtime" {
+				data, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(data))
+				var call struct {
+					Args struct {
+						ID string `json:"call-id"`
+					} `json:"args"`
+				}
+				_ = json.Unmarshal(data, &call)
+				if strings.HasPrefix(call.Args.ID, "setup-fixture-") {
+					results <- call.Args.ID
+				}
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/setup.js" {
+			assets.ServeHTTP(w, r)
+			return
+		}
+		out := httptest.NewRecorder()
+		assets.ServeHTTP(out, r)
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write(out.Body.Bytes())
+		_, _ = io.WriteString(w, "\nconst t3FixtureEndpoint="+string(encoded)+";\n"+t3SetupNativeDriver)
+	})}})
+	a.Window.NewWithOptions(application.WebviewWindowOptions{Title: "SnooZap isolated T3 acceptance", URL: "/", Width: 620, Height: 720, Hidden: true, DevToolsEnabled: false})
+	completed := make(chan error, 1)
+	go func() {
+		var failure error
+		select {
+		case result := <-results:
+			if result != "setup-fixture-t3-passed" {
+				failure = errors.New(result)
+			}
+		case <-time.After(35 * time.Second):
+			failure = errors.New("T3 WebView acceptance timed out")
+		}
+		if failure == nil && visits.Load() != 1 {
+			failure = errors.New("system-browser authorization was not observed")
+		}
+		completed <- failure
+		application.InvokeAsync(a.Quit)
+	}()
+	if err := a.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-completed; err != nil {
+		t.Fatal(err)
+	}
+	// Remove only this fixture's persisted binding and credential after proving
+	// that the explicit save adopted it. Never touch the user's data directory.
+	data, err := service.ExportConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := config.Empty()
+	if _, err := service.Execute(context.Background(), model.Command{Operation: "config", Configuration: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	for _, probe := range cfg.Probes {
+		if probe.Type == "t3" {
+			if err := t3Registry(os.Getenv("SNOOZAP_SETUP_FIXTURE_DATA")).RemoveUnused(context.Background(), probe.LocalEnvironment, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Log("T3_WEBVIEW_NATIVE_PASSED: real bundled Add T3, system-browser PKCE, local identity, protected credentials, observational Test, explicit revision save and retained timer")
+}
+
+const t3SetupNativeDriver = `
+(async()=>{
+const wait=async(test)=>{for(let i=0;i<400;i++){if(test())return;await new Promise(r=>setTimeout(r,50))}throw Error('T3 UI wait failed')};
+const call=async(name,args=[],id='native-t3')=>{const r=await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':id,methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.'+name,args}})});if(!r.ok)throw Error('binding failed');return r.json()};
+await wait(()=>!document.getElementById('save-configuration').disabled);await call('Mode',['awake','1h']);const before=await call('Read');
+const press=text=>{const b=[...document.querySelectorAll('button')].find(n=>n.textContent===text);if(!b)throw Error('button missing');b.click()};
+press('Add T3');const input=[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Local T3 MCP endpoint').querySelector('input');input.value=t3FixtureEndpoint;input.dispatchEvent(new Event('input'));press('Authorize T3');
+await wait(()=>document.getElementById('rules-panel').textContent.includes('Verified local environment:'));press('Test T3');await wait(()=>document.getElementById('rules-panel').textContent.includes('T3 is inactive.'));
+if((await call('Read')).State.Snapshot.configuration_revision!==before.State.Snapshot.configuration_revision)throw Error('Test changed config');
+press('Add T3 rule to draft');document.getElementById('save-configuration').click();await wait(()=>document.getElementById('setup-message').textContent.includes('Configuration saved'));
+const cfg=JSON.parse((await call('SetupRead')).configuration);if(!cfg.probes.t3_1.enabled||!cfg.probes.t3_1.local_environment.startsWith('t3_')||!cfg.rules.some(r=>r.id==='t3_1'&&r.enabled))throw Error('verified T3 rule missing');if((await call('Read')).State.Snapshot.deadline!==before.State.Snapshot.deadline)throw Error('T3 save changed timer');
+await call('Read',[],'setup-fixture-t3-passed');
+})().catch(async()=>{await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':'setup-fixture-t3-failed',methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.Read',args:[]}})})});
+`
+
 func TestSetupWebviewFixtureChild(t *testing.T) {
 	if os.Getenv("SNOOZAP_SETUP_FIXTURE") != "1" {
 		t.Skip("isolated setup fixture child only")
@@ -670,6 +1400,10 @@ func TestSetupWebviewFixtureChild(t *testing.T) {
 		t.Fatalf("COM: %x", hr)
 	}
 	defer w32.CoUninitialize()
+	if os.Getenv("SNOOZAP_T3_WEBVIEW_FIXTURE") == "1" {
+		t3SetupWebview(t)
+		return
+	}
 	var saves atomic.Int32
 	bridge, _, service := setupBridge(t, engine.Options{Configuration: setupConfig(t), Save: func(cfg config.Config) error {
 		data, err := config.Export(cfg)
