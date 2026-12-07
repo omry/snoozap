@@ -148,6 +148,90 @@ type ApplicationResult struct {
 type ApplicationSetup interface {
 	SetupApplication(context.Context, ApplicationRequest) (ApplicationResult, error)
 }
+
+// T3Setup exposes only the bounded local sign-in journey. Tokens and browser
+// URLs remain in the owner; clients receive an opaque setup session and binding.
+type T3Request struct {
+	Action       string `json:"action"`
+	Endpoint     string `json:"endpoint,omitempty"`
+	Distribution string `json:"distribution,omitempty"`
+	Session      string `json:"session,omitempty"`
+}
+
+func (r *T3Request) UnmarshalJSON(data []byte) error {
+	if len(data) > 4096 || config.ValidateJSONEncoding(data) != nil {
+		return ErrInvalidInput
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	if first, err := d.Token(); err != nil || first != json.Delim('{') {
+		return ErrInvalidInput
+	}
+	value, seen := T3Request{}, map[string]bool{}
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return ErrInvalidInput
+		}
+		seen[name] = true
+		token, err := d.Token()
+		text, ok := token.(string)
+		if err != nil || !ok {
+			return ErrInvalidInput
+		}
+		switch name {
+		case "action":
+			value.Action = text
+		case "endpoint":
+			value.Endpoint = text
+		case "distribution":
+			value.Distribution = text
+		case "session":
+			value.Session = text
+		default:
+			return ErrInvalidInput
+		}
+	}
+	if last, err := d.Token(); err != nil || last != json.Delim('}') {
+		return ErrInvalidInput
+	}
+	if _, err := d.Token(); err != io.EOF || !value.Valid() {
+		return ErrInvalidInput
+	}
+	*r = value
+	return nil
+}
+
+func (r T3Request) Valid() bool {
+	if len(r.Distribution) > 255 || !utf8.ValidString(r.Distribution) || strings.HasPrefix(r.Distribution, "-") || strings.ContainsFunc(r.Distribution, unicode.IsControl) {
+		return false
+	}
+	if r.Action == "authorize" {
+		return r.Session == "" && len(r.Endpoint) > 0 && len(r.Endpoint) <= 2048 && utf8.ValidString(r.Endpoint) && !strings.ContainsFunc(r.Endpoint, unicode.IsControl)
+	}
+	if r.Action != "status" && r.Action != "test" && r.Action != "cancel" || r.Endpoint != "" || r.Distribution != "" || len(r.Session) != 32 {
+		return false
+	}
+	for _, c := range r.Session {
+		if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+type T3Result struct {
+	Session     string       `json:"session"`
+	State       string       `json:"state"`
+	Failure     string       `json:"failure,omitempty"`
+	Environment string       `json:"environment,omitempty"`
+	Identity    string       `json:"identity,omitempty"`
+	Observation *Observation `json:"observation,omitempty"`
+}
+
+type T3Setup interface {
+	SetupT3(context.Context, T3Request) (T3Result, error)
+}
 type Probe interface {
 	Check(context.Context) Observation
 }

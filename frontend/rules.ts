@@ -42,7 +42,7 @@ export function field(doc: Document, parent: HTMLElement, label: string, value: 
 }
 
 export function renderRules(doc: Document, root: HTMLElement, draft: Draft, changed: () => void, message: (text: string) => void) {
-  root.replaceChildren(node(doc, "h2", "Rules"), node(doc, "p", "Edit conditions, then combine them with ALL, ANY or NOT. Changes take effect only after Save all changes. Use Add application to select and test a local executable. T3 sign-in will be available in a later delivery slice."));
+  root.replaceChildren(node(doc, "h2", "Rules"), node(doc, "p", "Edit conditions, then combine them with ALL, ANY or NOT. Changes take effect only after Save all changes. Use Add application to select and test a local executable. Use Add T3 to authorize and test a verified local environment."));
   const redraw = () => renderRules(doc, root, draft, changed, message);
   const freshExpression = (): Expression => ({ probe: Object.keys(draft.probes)[0] ?? "" });
   const editExpression = (parent: HTMLElement, expression: Expression, replace: (value: Expression) => void, depth = 0) => {

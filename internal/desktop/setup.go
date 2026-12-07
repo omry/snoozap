@@ -86,6 +86,25 @@ func (b *StatusBridge) ApplicationSetup(request model.ApplicationRequest) (model
 	return value, nil
 }
 
+func (b *StatusBridge) T3Setup(request model.T3Request) (model.T3Result, error) {
+	c := b.controller
+	if !request.Valid() {
+		return model.T3Result{}, model.ErrInvalidInput
+	}
+	setup, ok := c.service.(model.T3Setup)
+	if !ok || !c.command.TryLock() {
+		return model.T3Result{}, model.ErrUnavailable
+	}
+	defer c.command.Unlock()
+	ctx, cancel := context.WithTimeout(c.ctx, 4*time.Second)
+	defer cancel()
+	value, err := setup.SetupT3(ctx, request)
+	if err != nil {
+		return model.T3Result{}, errors.New("T3 setup unavailable; configuration and timer unchanged")
+	}
+	return value, nil
+}
+
 func (b *StatusBridge) HistoryRead() (history.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(b.controller.ctx, 5*time.Second)
 	defer cancel()

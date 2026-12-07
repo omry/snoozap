@@ -45,8 +45,9 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
   const form = element<HTMLFormElement>("configuration"), fields = element<HTMLFieldSetElement>("configuration-fields");
   const message = element("setup-message"), save = element<HTMLButtonElement>("save-configuration"), reload = element<HTMLButtonElement>("reload-configuration");
 	let draft: Draft | undefined, configurationRevision = "", busy = false, stopped = false, id = 0, dirty = false;
+  let t3Session = "", t3DraftInvalid = false, closeT3: (() => void) | undefined;
   const pending = new Set<AbortController>();
-  const call: (method: Parameters<Call>[0] | "ApplicationSetup", args?: unknown[]) => Promise<unknown> = async (method, args = []) => {
+  const call: (method: Parameters<Call>[0] | "ApplicationSetup" | "T3Setup", args?: unknown[]) => Promise<unknown> = async (method, args = []) => {
     if (stopped) throw Error("Closed");
     const controller = new AbortController(); pending.add(controller);
     const timeout = setTimeout(() => controller.abort(), 6000);
@@ -60,12 +61,81 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
     } finally { clearTimeout(timeout); pending.delete(controller); }
   };
   const changed = () => { dirty = true; message.textContent = "Unsaved changes."; };
+  async function cancelT3() {
+    closeT3?.(); closeT3 = undefined;
+    if (!t3Session) return;
+    const result = await call("T3Setup", [{ action: "cancel", session: t3Session }]) as { state: string };
+    if (!["cancelled", "failed", "saved"].includes(result.state)) throw Error("T3 cleanup unconfirmed");
+    t3Session = "";
+  }
   function drawRules() {
-    const panel = element("rules-panel"), applications = node(doc, "section"), rules = node(doc, "div");
-    panel.replaceChildren(applications, rules);
+    const panel = element("rules-panel"), applications = node(doc, "section"), t3 = node(doc, "section"), rules = node(doc, "div");
+    panel.replaceChildren(applications, t3, rules);
     renderRules(doc, rules, draft!, changed, text => { message.textContent = text; });
+    t3.append(button(doc, "Add T3", () => {
+      if (busy || stopped) return;
+      if (t3DraftInvalid) { message.textContent = "The retained T3 draft needs new authorization. Discard drafts and reload before starting again."; return; }
+      if (t3Session) { message.textContent = "Save or discard the pending T3 draft before authorizing another environment."; return; }
+      applications.replaceChildren();
+      const box = node(doc, "fieldset"), feedback = node(doc, "p");
+      box.append(node(doc, "legend", "Add T3"), node(doc, "p", "Choose a local MCP endpoint and its Windows or running WSL source. Sign-in opens in your system browser and expires after two minutes. Test observes activity without changing rules, your timer or sleep prevention. Save all changes applies the completed draft."));
+      let endpoint = "http://127.0.0.1:3773/mcp", distribution = "", policy = "retain", startup = "wait", closed = false, working = false, verified = "", tested = false;
+      field(doc, box, "Local T3 MCP endpoint", endpoint, value => { endpoint = value; });
+      field(doc, box, "T3 WSL distribution (empty for Windows)", distribution, value => { distribution = value; });
+      field(doc, box, "After a T3 error", policy, value => { policy = value; }, ["retain", "release_after"]);
+      field(doc, box, "T3 startup unknown", startup, value => { startup = value; }, ["wait", "hold"]);
+      box.append(node(doc, "p", "Retain keeps the last confirmed result after an error. release_after releases it after 60 seconds. Startup hold can prevent sleep before a successful check."));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      closeT3 = () => { closed = true; if (timer) clearTimeout(timer); };
+      type Result = { session: string; state: string; environment?: string; identity?: string; observation?: { State: string } };
+      const operate = async (action: "authorize" | "status" | "test") => {
+        if (working || closed || stopped || busy) return;
+        working = busy = true; save.disabled = reload.disabled = true;
+        try {
+          const result = await call("T3Setup", [action === "authorize" ? { action, endpoint, distribution } : { action, session: t3Session }]) as Result;
+          if (closed || stopped) {
+            if (action === "authorize" && /^[a-f0-9]{32}$/.test(result.session)) {
+              t3Session = result.session; await cancelT3();
+            }
+            return;
+          }
+          if (!/^[a-f0-9]{32}$/.test(result.session) || t3Session && result.session !== t3Session) throw Error("Invalid setup session");
+          t3Session = result.session;
+          if (result.state === "authorizing") {
+            feedback.textContent = "Complete sign-in in the system browser. You can cancel here.";
+            timer = setTimeout(() => void operate("status"), 500);
+          } else if (result.state === "ready" && typeof result.environment === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(result.environment) && typeof result.identity === "string" && result.identity.length <= 256) {
+            verified = result.environment;
+            if (action === "test") tested = result.observation?.State === "active" || result.observation?.State === "inactive";
+            feedback.textContent = tested ? `T3 is ${result.observation?.State}. Test changed no settings or sleep request.` : action === "test" ? "Activity unknown. Configuration and timer are unchanged. Test again before adding the rule." : `Verified local environment: ${result.identity}. Test T3 before adding the rule.`;
+          } else {
+            verified = ""; tested = false;
+            feedback.textContent = result.state === "cleanup-failed" ? "T3 cleanup failed. Use Cancel T3 setup to retry. Configuration and timer are unchanged." : "Sign-in was refused, failed or expired. Configuration and timer are unchanged. Cancel this setup before trying again.";
+          }
+        } catch {
+          tested = false;
+          if (!closed && !stopped) feedback.textContent = "T3 result unconfirmed. Configuration and timer are unchanged. Cancel setup before trying again; an unreachable setup expires automatically.";
+        } finally { working = busy = false; if (!stopped) { save.disabled = t3DraftInvalid; reload.disabled = false; } }
+      };
+      const authorize = button(doc, "Authorize T3", () => {
+        if (!working && !t3Session) { for (const field of box.querySelectorAll<HTMLInputElement>("input")) field.disabled = true; void operate("authorize"); }
+      });
+      box.append(authorize, button(doc, "Test T3", () => { if (verified) void operate("test"); }), button(doc, "Add T3 rule to draft", () => {
+        if (working || closed || stopped || !verified || !tested) { feedback.textContent = "Verify sign-in and Test T3 first."; return; }
+        if (Object.keys(draft!.probes).length >= 256 || draft!.rules.length >= 256) { feedback.textContent = "The configuration already contains the maximum number of probes or rules."; return; }
+        let i = 1; while (Object.hasOwn(draft!.probes, `t3_${i}`) || draft!.rules.some(rule => rule.id === `t3_${i}`)) i++;
+        const id = `t3_${i}`;
+        draft!.probes[id] = { type: "t3", enabled: true, local_environment: verified, on_error: policy, on_startup_unknown: startup, grace_seconds: 60, interval_ms: 5000, timeout_ms: 2000 };
+        draft!.rules.push({ id, enabled: true, when: { probe: id } }); closeT3?.(); closeT3 = undefined; changed(); drawRules();
+        message.textContent = "Verified T3 rule added to draft. Save within the two-minute setup deadline, or discard to remove temporary authorization.";
+      }), button(doc, "Cancel T3 setup", () => {
+        void cancelT3().then(() => { if (!stopped) drawRules(); }).catch(() => { feedback.textContent = "Cleanup unavailable. Cancel again to retry. Configuration and timer are unchanged."; });
+      }), feedback);
+      t3.replaceChildren(box);
+    }));
     applications.append(button(doc, "Add application", () => {
       if (busy || stopped) return;
+      t3.replaceChildren();
       const box = node(doc, "fieldset"), feedback = node(doc, "p"), options = node(doc, "select");
       box.append(node(doc, "legend", "Add application"));
       box.append(node(doc, "p", "Choose a known current-user executable. Inaccessible processes are not listed. Test observes activity without changing rules or sleep prevention. Save all changes applies the completed draft."));
@@ -109,7 +179,7 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
           if (!closed && !stopped) { tested = ""; display(action === "sources" ? "WSL sources unavailable. Windows selection remains available." : "Selection or activity unconfirmed. Your configuration and draft are unchanged. Refresh before trying again."); }
         } finally {
           working = busy = false;
-          if (!stopped) { save.disabled = reload.disabled = false; sources.disabled = options.disabled = false; controls.forEach(control => { control.disabled = false; }); }
+          if (!stopped) { save.disabled = t3DraftInvalid; reload.disabled = false; sources.disabled = options.disabled = false; controls.forEach(control => { control.disabled = false; }); }
         }
       };
       sources.addEventListener("change", () => { tested = ""; options.replaceChildren(); display("Refresh applications for the selected source."); });
@@ -132,20 +202,23 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
     if (busy || stopped) return;
     busy = true; reload.disabled = true; fields.disabled = true; save.disabled = true;
     try {
+      if (t3Session) { t3DraftInvalid = true; await cancelT3(); }
+      else { closeT3?.(); closeT3 = undefined; }
       const document = await call("SetupRead") as Parameters<typeof readDraft>[0];
       const next = readDraft(document);
       if (stopped) return;
       draft = next;
+      t3DraftInvalid = false;
       configurationRevision = document.configuration_revision;
       drawRules();
       renderSettings(doc, element("settings-panel"), draft, changed);
       dirty = false; message.textContent = "Saved configuration loaded.";
     } catch { if (!stopped) message.textContent = "Configuration unavailable. Drafts are retained. Try Discard drafts and reload when the owner is available."; }
-    finally { busy = false; if (!stopped) { reload.disabled = false; fields.disabled = !draft; save.disabled = !draft; } }
+    finally { busy = false; if (!stopped) { reload.disabled = false; fields.disabled = !draft; save.disabled = !draft || t3DraftInvalid; } }
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (busy || stopped || !draft || !dirty) return;
+    if (busy || stopped || !draft || !dirty || t3DraftInvalid) return;
     void (async () => {
       busy = true; fields.disabled = true; save.disabled = true; reload.disabled = true;
       try {
@@ -155,9 +228,20 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
         const nextRevision = result.State?.Snapshot?.configuration_revision;
         if (typeof nextRevision !== "string" || nextRevision.length === 0) throw Error("Save revision unavailable");
         configurationRevision = nextRevision;
-        if (!stopped) { dirty = false; message.textContent = "Configuration saved. Selected mode and timer are unchanged."; }
-      } catch { if (!stopped) message.textContent = "Save not confirmed. Settings changed elsewhere or the candidate was rejected. Your draft is retained. Reload before trying again."; }
-      finally { busy = false; if (!stopped) { fields.disabled = false; save.disabled = false; reload.disabled = false; } }
+        dirty = false;
+        try {
+          await cancelT3();
+          if (!stopped) message.textContent = "Configuration saved. Selected mode and timer are unchanged.";
+        } catch {
+          if (!stopped) message.textContent = "Configuration saved. T3 cleanup is unconfirmed. Discard drafts and reload retries cleanup.";
+        }
+      } catch {
+        let cleanup = "";
+        if (t3Session) t3DraftInvalid = true;
+        try { await cancelT3(); } catch { cleanup = " Temporary T3 cleanup is unconfirmed. Discard drafts and reload retries cleanup."; }
+        if (!stopped) message.textContent = "Save not confirmed. Settings changed elsewhere or the candidate was rejected. Your draft is retained. Reload before trying again." + cleanup;
+      }
+      finally { busy = false; if (!stopped) { fields.disabled = false; save.disabled = t3DraftInvalid; reload.disabled = false; } }
     })();
   });
   reload.addEventListener("click", () => void load());
@@ -170,7 +254,7 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
     });
   }
   void load();
-  return { load, stop: () => { stopped = true; for (const request of pending) request.abort(); history.stop(); } };
+  return { load, stop: () => { closeT3?.(); if (t3Session) void cancelT3().catch(() => {}); stopped = true; for (const request of pending) request.abort(); history.stop(); } };
 }
 
 if (typeof document !== "undefined" && location.origin === "http://wails.localhost") {
