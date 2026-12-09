@@ -792,6 +792,7 @@
         "title": "[snoozap/8.2.2] Authorize local T3 rules from the desktop",
         "responsibility": "Deliver Add T3 on the existing editor by reusing the bounded owner/IPC/bridge setup and one-shot Test plumbing delivered in 8.2.1. Use existing T3 Registry.Setup, verified local endpoint/environment identity, protected credential/binding storage and system-browser OAuth. One-shot T3 Test uses the existing adapter without another scheduler, enabling a rule or acquiring a hold. Retain the 8.4 configuration-revision precondition for final candidate apply. Sign-in refusal, timeout, cancellation, identity/storage failure and invalid or stale apply preserve configuration and manual deadline and clean temporary secrets/bindings safely. Success creates one understandable enabled verified local T3 rule with its failure policy. Do not duplicate application selection or shared operation plumbing. No remote environments, general command dispatcher or arbitrary scripts.",
         "paths": [
+          "frontend/rules.ts",
           "frontend/setup.ts",
           "frontend/setup.test.ts",
           "internal/desktop/setup.go",
