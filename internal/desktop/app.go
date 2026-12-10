@@ -262,10 +262,18 @@ func StatusMiddleware(next http.Handler) http.Handler {
 				!(call.Args.Name == statusMethodPrefix+"Read" && len(call.Args.Values) == 0 || call.Args.Name == statusMethodPrefix+"Mode" && len(call.Args.Values) == 2 ||
 					(call.Args.Name == statusMethodPrefix+"SetupRead" || call.Args.Name == statusMethodPrefix+"HistoryRead" || call.Args.Name == statusMethodPrefix+"HistoryClear") && len(call.Args.Values) == 0 ||
 					call.Args.Name == statusMethodPrefix+"SetupApply" && len(call.Args.Values) == 2 ||
+					call.Args.Name == statusMethodPrefix+"Startup" && len(call.Args.Values) == 1 ||
 					(call.Args.Name == statusMethodPrefix+"ApplicationSetup" || call.Args.Name == statusMethodPrefix+"T3Setup") && len(call.Args.Values) == 1) ||
 				call.Args.Name != statusMethodPrefix+"SetupApply" && len(raw) > 4096 && !(call.Args.Name == statusMethodPrefix+"ApplicationSetup" && len(raw) <= 65536) {
 				http.Error(w, "Unavailable application operation", http.StatusForbidden)
 				return
+			}
+			if call.Args.Name == statusMethodPrefix+"Startup" {
+				var action string
+				if json.Unmarshal(call.Args.Values[0], &action) != nil || action != "read" && action != "enable" && action != "disable" {
+					http.Error(w, "Invalid startup action", http.StatusForbidden)
+					return
+				}
 			}
 			if call.Args.Name == statusMethodPrefix+"ApplicationSetup" {
 				var request model.ApplicationRequest

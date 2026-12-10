@@ -1185,8 +1185,59 @@ func TestSetupClearSerializesWithModesAndCancelsWithController(t *testing.T) {
 	}
 }
 
+func TestSetupStartupFailurePreservesConfigurationAndManualDeadline(t *testing.T) {
+	bridge, controller, service := setupBridge(t, engine.Options{Configuration: setupConfig(t), Save: func(config.Config) error { t.Fatal("startup saved config"); return nil }})
+	manual, err := bridge.Mode(model.Awake, "1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := service.ExportConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.Startup("launch"); err == nil {
+		t.Fatal("invalid startup action accepted")
+	}
+	// The test executable is not snoozap-tray.exe. Enable must return an
+	// unconfirmed error before opening or changing the user's Run key.
+	if state, err := bridge.Startup("enable"); err == nil || state != (native.StartupState{}) {
+		t.Fatal("ineligible startup enable reported an unread state", state, err)
+	}
+	after, err := service.Snapshot(context.Background())
+	if err != nil || after.Mode != manual.State.Snapshot.Mode || after.Deadline == nil || !after.Deadline.Equal(*manual.State.Snapshot.Deadline) {
+		t.Fatal("startup changed manual timer", after, err)
+	}
+	configuration, err := service.ExportConfig(context.Background())
+	if err != nil || !bytes.Equal(before, configuration) {
+		t.Fatal("startup changed config", err)
+	}
+	if err := controller.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.Startup("enable"); !errors.Is(err, model.ErrUnavailable) {
+		t.Fatal("closed bridge admitted startup", err)
+	}
+}
+
+func TestSetupStartupGuardRejectsUnboundedOrInvalidActions(t *testing.T) {
+	for _, action := range []any{"read", "enable", "disable", "launch", "Enable", "", nil, true, 1, map[string]any{"action": "enable"}, strings.Repeat("x", 5000)} {
+		body := statusCall("Startup", action)
+		dispatched := false
+		handler := desktop.StatusMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { dispatched = true; w.WriteHeader(http.StatusNoContent) }))
+		request := httptest.NewRequest("POST", "http://wails.localhost/wails/runtime", strings.NewReader(body))
+		request.Header.Set("Origin", "http://wails.localhost")
+		request.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, request)
+		valid := action == "read" || action == "enable" || action == "disable"
+		if dispatched != valid {
+			t.Fatal("startup guard", action, out.Code)
+		}
+	}
+}
+
 func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
-	for _, method := range []string{"SetupRead", "SetupApply", "HistoryRead", "HistoryClear", "ApplicationSetup", "T3Setup"} {
+	for _, method := range []string{"SetupRead", "SetupApply", "HistoryRead", "HistoryClear", "ApplicationSetup", "T3Setup", "Startup"} {
 		for _, origin := range []string{"http://wails.localhost", "null", "http://localhost", "https://evil.test"} {
 			for _, arityOK := range []bool{true, false} {
 				args := []any{}
@@ -1198,6 +1249,9 @@ func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
 				}
 				if method == "T3Setup" {
 					args = append(args, model.T3Request{Action: "authorize", Endpoint: "http://127.0.0.1:3773/mcp"})
+				}
+				if method == "Startup" {
+					args = append(args, "read")
 				}
 				if !arityOK {
 					args = append(args, "extra")
@@ -1486,6 +1540,12 @@ const setupNativeDriver = `
 const wait=async(test)=>{for(let i=0;i<150;i++){if(test())return;await new Promise(r=>setTimeout(r,40))}throw Error('UI wait failed')};
 const call=async(name,args=[],id='native-setup')=>{const r=await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':id,methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.'+name,args}})});if(!r.ok)throw Error('binding '+r.status);return r.json()};
 const doc=document;await wait(()=>!doc.getElementById('save-configuration').disabled);
+await wait(()=>window.wails?.Call?.ByName);
+let startupState;try{startupState=await window.wails.Call.ByName('github.com/omry/snoozap/internal/desktop.StatusBridge.Startup','read')}catch(error){throw Error('framework startup binding did not reach native read state: '+error)}
+if(!startupState||startupState.ineligible!==true||typeof startupState.registered!=='boolean'||typeof startupState.enabled!=='boolean')throw Error('framework startup binding did not expose the ineligible read state');
+if(startupState.enabled&&(!startupState.registered||!startupState.other_location))throw Error('ineligible test executable was falsely reported On');
+await wait(()=>{const text=doc.getElementById('settings-panel').textContent;return text.includes('file name or location cannot be used')||text.includes('turned off in Windows Startup apps')||text.includes('approval is unrecognized')});
+if(doc.getElementById('settings-panel').textContent.includes('Start at sign-in: On'))throw Error('ineligible test executable was falsely reported On');
 await call('Mode',['awake','1h']);const before=await call('Read');
 const control=[...doc.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Rule ID').querySelector('input');
 control.value='native_draft';control.dispatchEvent(new Event('input'));control.focus();control.setSelectionRange(1,4);
