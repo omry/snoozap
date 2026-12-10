@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "7ebeb5974f5b79b3f4faf4a2f248cf74fe6e9849fa10cdf99a4450e6346943af"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "74898393e2516b11dfec80ca257b3c06b1dea9f344efacb472103855a6ac7a8d"}
 ---
 # SnooZap implementation plan
 
