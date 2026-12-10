@@ -11,7 +11,24 @@ import (
 	"github.com/omry/snoozap/internal/config"
 	"github.com/omry/snoozap/internal/history"
 	"github.com/omry/snoozap/internal/model"
+	native "github.com/omry/snoozap/internal/platform/windows"
 )
+
+// Startup is independent of configuration drafts and the engine's manual timer.
+func (b *StatusBridge) Startup(action string) (native.StartupState, error) {
+	if action != "read" && action != "enable" && action != "disable" {
+		return native.StartupState{}, model.ErrInvalidInput
+	}
+	c := b.controller
+	if !c.command.TryLock() {
+		return native.StartupState{}, model.ErrUnavailable
+	}
+	defer c.command.Unlock()
+	if c.ctx.Err() != nil {
+		return native.StartupState{}, model.ErrUnavailable
+	}
+	return native.Startup(action)
+}
 
 // SetupDocument carries HTTP scalar literals separately from the JSON document.
 // The editor must not round a decimal through JavaScript's Number type. These
