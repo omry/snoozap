@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "1890e51415bb91e56f9dc05aaa6ee4f990deee64dd78122038370ff020b862d9"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "c9f1a03d0a359e975203206f7df1d8871fc79fb9570223603618dd350f20cce7"}
 ---
 # SnooZap implementation plan
 
@@ -423,15 +423,12 @@ Windows taskbar pin preferences. A foreground TUI owner exits cleanly on q;
 an attached TUI detaches without stopping protection. Shortcut letters become
 ordinary text inside editing dialogs.
 
-Slice 9 is delivered in three independently testable leaves while retaining its
-reviewed split estimate of 1,076–1,320 production and 2,269–3,010 test lines. Slice 9.1 owns terminal
+Slice 9 is delivered in two independently testable leaves while retaining its
+original 600–950 production and 500–850 test line envelope. Slice 9.1 owns terminal
 attachment/foreground lifetime, observed status, manual/timed controls and
 probe/history navigation. It also owns the existing CLI integration and exact
 Bubble Tea v2.1.1 module pin. Slice 9.2 adds bounded configuration drafts using
-the same candidate validation and exact configuration-revision precondition. The
-9.1 split adds a same-owner IPC prerequisite before the operational TUI leaves.
-Its child forecasts use the governing incremental final-delivered-line accounting
-and remain separate from the 9.2 estimate.
+the same candidate validation and exact configuration-revision precondition.
 A lost save reply is unconfirmed; refresh configuration and its revision before
 an explicit retry, without automatic replay or rollback.
 Both use the existing Service; terminal rendering never owns policy or blocks
@@ -627,7 +624,7 @@ dependencies and disposable probes. Do not use added-plus-removed edit churn.
 Shared foundations/tests are counted once in their owning Windows prerequisite.
 Every canonical slice has separate inclusive production/test line ranges.
 
-Project envelope: **12,408–19,390 production lines** and **15,299–23,830 test
+Project envelope: **11,932–19,020 production lines** and **13,530–21,670 test
 lines**. This includes a conditional Mac closed-lid envelope of 800–1,600 production
 and 900–1,800 test lines, not a chosen mechanism or a ready implementation task.
 The design investigation counts zero shipped/test code because it delivers

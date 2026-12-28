@@ -937,12 +937,12 @@
       "display": {
         "summary": "TUI with the same status and manual controls",
         "production": [
-          1076,
-          1320
+          600,
+          950
         ],
         "tests": [
-          2269,
-          3010
+          500,
+          850
         ]
       }
     },
@@ -978,12 +978,12 @@
       "display": {
         "summary": "Observed TUI status, controls, history and exact ownership exit",
         "production": [
-          876,
-          1020
+          400,
+          650
         ],
         "tests": [
-          2069,
-          2660
+          300,
+          500
         ]
       }
     },

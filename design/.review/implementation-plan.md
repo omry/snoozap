@@ -3,19 +3,19 @@ artifact: swe-design-review-attestation
 schema_version: 5
 scope_key: 76349cc404595105c0e333cc57bba66f39f9f9c09573de7a2507933e516946ab
 scope: {"kind": "path", "primary_target": "design/implementation-plan.md", "repository": ".", "selector": "design/implementation-plan.md"}
-review_content_identity_sha256: 9906fc5ce189eac44f126c841af03957bae6a761bf90adcb56cbcbb482b7caed
-target_content_identity_sha256: d25ce762ede408b3e7c25e91b4d916f356c4a5f6067f1d52fc4d076d0fbfe9a1
+review_content_identity_sha256: bbb635be0f9b358c3df1b70804419f3ca9c035b02dae263c71deae74948b06e5
+target_content_identity_sha256: ddab80ee67ae280dffcfdca3d1ae93e7cc08387ec1d4501261f4b9941f7300a4
 baseline_content_identity_sha256: 8a456abae8e20de59861c296b8c67cd2ccc31e1925b40b5dd886b6e28a3f13b0
-target_documents: [{"executable": false, "path": "design/implementation-plan.md", "repository": ".", "sha256": "2c0f6994219d83089a4427a6ce5236f3299c11066420181565a4462bb3531c1b"}, {"executable": false, "path": "design/overview.md", "repository": ".", "sha256": "11cffab4b854c2862912f3a96827da00ced04490f47b5ad66550c0ddab841f1d"}, {"executable": false, "path": "design/slices.json", "repository": ".", "sha256": "1890e51415bb91e56f9dc05aaa6ee4f990deee64dd78122038370ff020b862d9"}]
+target_documents: [{"executable": false, "path": "design/implementation-plan.md", "repository": ".", "sha256": "0e7ec870dcb25ddf31be3ff6f6e42932edf5bfa01bcde6732b8c7f53c625a5a7"}, {"executable": false, "path": "design/slices.json", "repository": ".", "sha256": "c9f1a03d0a359e975203206f7df1d8871fc79fb9570223603618dd350f20cce7"}]
 baseline_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "8906595a68f69aa9bfb9a744578e25e033add00612475a29710b9107bb3d0648"}, {"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
 design_dependency_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "8906595a68f69aa9bfb9a744578e25e033add00612475a29710b9107bb3d0648"}, {"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
-plan_binding: {"base_revision": "ae1829baeec9bc222ba947623432a6478e8e1137", "documents": [{"executable": false, "path": "design/implementation-plan.md", "plan_key": "snoozap", "sha256": "2c0f6994219d83089a4427a6ce5236f3299c11066420181565a4462bb3531c1b", "slice_convention": "hierarchical-v1"}], "predecessors": [{"executable": false, "path": "design/implementation-plan.md", "sha256": "47b010fab8bc1bf5d5f9a2b1270194f11d0264dfa1a9ca69243171d18487e914"}]}
+plan_binding: {"base_revision": "ae1829baeec9bc222ba947623432a6478e8e1137", "documents": [{"executable": false, "path": "design/implementation-plan.md", "plan_key": "snoozap", "sha256": "0e7ec870dcb25ddf31be3ff6f6e42932edf5bfa01bcde6732b8c7f53c625a5a7", "slice_convention": "hierarchical-v1"}], "predecessors": [{"executable": false, "path": "design/implementation-plan.md", "sha256": "47b010fab8bc1bf5d5f9a2b1270194f11d0264dfa1a9ca69243171d18487e914"}]}
 document_repository: "."
 document_path: "design/implementation-plan.md"
 document_revision_provenance: "ae1829baeec9bc222ba947623432a6478e8e1137"
-document_sha256: 2c0f6994219d83089a4427a6ce5236f3299c11066420181565a4462bb3531c1b
+document_sha256: 0e7ec870dcb25ddf31be3ff6f6e42932edf5bfa01bcde6732b8c7f53c625a5a7
 verdict: clean
-attested_at: 2026-12-28T04:20:07Z
+attested_at: 2026-12-10T16:37:42Z
 ---
 <!-- swe-design-review-attestation:v5 -->
 
