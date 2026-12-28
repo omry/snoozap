@@ -784,13 +784,27 @@
       }
     },
     {
+      "display": {
+        "production": [
+          400,
+          600
+        ],
+        "summary": "Authorize verified local T3 rules from the desktop",
+        "tests": [
+          380,
+          570
+        ]
+      },
       "id": "snoozap/8.2.2",
-      "parent": "snoozap/8.2",
-      "state": "planned",
-      "role": "implementation",
       "intent": {
-        "title": "[snoozap/8.2.2] Authorize local T3 rules from the desktop",
-        "responsibility": "Deliver Add T3 on the existing editor by reusing the bounded owner/IPC/bridge setup and one-shot Test plumbing delivered in 8.2.1. Use existing T3 Registry.Setup, verified local endpoint/environment identity, protected credential/binding storage and system-browser OAuth. One-shot T3 Test uses the existing adapter without another scheduler, enabling a rule or acquiring a hold. Retain the 8.4 configuration-revision precondition for final candidate apply. Sign-in refusal, timeout, cancellation, identity/storage failure and invalid or stale apply preserve configuration and manual deadline and clean temporary secrets/bindings safely. Success creates one understandable enabled verified local T3 rule with its failure policy. Do not duplicate application selection or shared operation plumbing. No remote environments, general command dispatcher or arbitrary scripts.",
+        "acceptance": [
+          "T3 refusal, timeout, cancellation, identity or credential-store failure preserve the old rule set and timer; success commits one enabled verified local rule.",
+          "System-browser authorization, verified local identity and protected storage work with console-owned and tray-owned runtimes; temporary setup resources are cleaned after cancellation or failed candidate apply.",
+          "One-shot T3 Test does not enable a rule or acquire a hold, and a stale final apply retains the draft without overwriting newer settings."
+        ],
+        "dependencies": [
+          "snoozap/8.2.1"
+        ],
         "paths": [
           "frontend/rules.ts",
           "frontend/setup.ts",
@@ -804,35 +818,82 @@
           "tests/windows/setup_test.go",
           "internal/ipc/protocol_test.go"
         ],
-        "dependencies": [
-          "snoozap/8.2.1"
+        "responsibility": "Deliver Add T3 on the existing editor by reusing the bounded owner/IPC/bridge setup and one-shot Test plumbing delivered in 8.2.1. Use existing T3 Registry.Setup, verified local endpoint/environment identity, protected credential/binding storage and system-browser OAuth. One-shot T3 Test uses the existing adapter without another scheduler, enabling a rule or acquiring a hold. Retain the 8.4 configuration-revision precondition for final candidate apply. Sign-in refusal, timeout, cancellation, identity/storage failure and invalid or stale apply preserve configuration and manual deadline and clean temporary secrets/bindings safely. Success creates one understandable enabled verified local T3 rule with its failure policy. Do not duplicate application selection or shared operation plumbing. No remote environments, general command dispatcher or arbitrary scripts.",
+        "title": "[snoozap/8.2.2] Authorize local T3 rules from the desktop"
+      },
+      "parent": "snoozap/8.2",
+      "role": "implementation",
+      "state": "replaced"
+    },
+    {
+      "display": {
+        "production": [
+          452,
+          600
         ],
+        "summary": "Recover complete local T3 setup and retry temporary-secret cleanup",
+        "tests": [
+          650,
+          800
+        ]
+      },
+      "id": "snoozap/8.2.2.1",
+      "intent": {
         "acceptance": [
           "T3 refusal, timeout, cancellation, identity or credential-store failure preserve the old rule set and timer; success commits one enabled verified local rule.",
           "System-browser authorization, verified local identity and protected storage work with console-owned and tray-owned runtimes; temporary setup resources are cleaned after cancellation or failed candidate apply.",
-          "One-shot T3 Test does not enable a rule or acquire a hold, and a stale final apply retains the draft without overwriting newer settings."
-        ]
-      },
-      "display": {
-        "summary": "Authorize verified local T3 rules from the desktop",
-        "production": [
-          400,
-          600
+          "One-shot T3 Test does not enable a rule or acquire a hold, and a stale final apply retains the draft without overwriting newer settings.",
+          "Resolve original finding SZ822-STAMP01-001: inject successful credential Write, failed registry Write and failed Delete; expose recoverable cleanup-failed without terminal cleanup or replacement authorization. Recover Delete and confirm direct/IPC cancel removes exactly the attempted temporary secret before terminal cancellation; keep registry/configuration/manual deadline/unrelated credentials unchanged.",
+          "Rerun focused permanent regressions and complete inherited source review, fresh independent stamp, native Windows/WSL and policy validation on actual repaired bytes. Planning, existing probes or an older review do not satisfy these future gates.",
+          "Preserve original finding/report lineage /home/omry/.local/state/awd/swe-review-authority/runs/run_79dvpv261q7sxyc9qygzh56fek/f01-l01a01-f04-l01a01-l01a03-f01-f05-f02/worker-reports/slice822-stamp01/6b066abf8b5b5c646c255c2a65e24034e55e05074ec7ce3da359913939c9a5b7.json and its original review identities; retain original before_work/pre_work/enrollment/base, measurement snapshot and spent counters. Do not reset review or correction limits.",
+          "Do not replay planning snapshot files as product changes: leave design/.review/implementation-plan.md, design/implementation-plan.md and design/slices.json preserved. The admitted governing plan remains authority; the refused two-path amendment is evidence only.",
+          "Before guarded admission, verify the supported installed contract and no known blocker using /home/omry/.local/state/awd/runs/run_79dvpv261q7sxyc9qygzh56fek/slice-8-2-2/execution-contract-preflight.json. After admission, require a successful exact read-only prepare-growth-execution check before begin or source repair. Actual execution/base/remote-policy compatibility remains unproved until that exact check succeeds; refusal keeps the campaign stopped and prevents begin or source repair."
         ],
-        "tests": [
-          380,
-          570
-        ]
-      }
+        "dependencies": [
+          "snoozap/8.2.1"
+        ],
+        "paths": [
+          "frontend/rules.ts",
+          "frontend/setup.test.ts",
+          "frontend/setup.ts",
+          "internal/app/windows.go",
+          "internal/desktop/app.go",
+          "internal/desktop/setup.go",
+          "internal/ipc/protocol.go",
+          "internal/ipc/protocol_test.go",
+          "internal/ipc/windows.go",
+          "internal/model/model.go",
+          "internal/probe/t3/client_test.go",
+          "internal/probe/t3/oauth.go",
+          "tests/windows/setup_test.go"
+        ],
+        "responsibility": "Deliver Add T3 on the existing editor by reusing the bounded owner/IPC/bridge setup and one-shot Test plumbing delivered in 8.2.1. Use existing T3 Registry.Setup, verified local endpoint/environment identity, protected credential/binding storage and system-browser OAuth. One-shot T3 Test uses the existing adapter without another scheduler, enabling a rule or acquiring a hold. Retain the 8.4 configuration-revision precondition for final candidate apply. Sign-in refusal, timeout, cancellation, identity/storage failure and invalid or stale apply preserve configuration and manual deadline and clean temporary secrets/bindings safely. Success creates one understandable enabled verified local T3 rule with its failure policy. Do not duplicate application selection or shared operation plumbing. No remote environments, general command dispatcher or arbitrary scripts. Reuse the preserved implementation and repair SZ822-STAMP01-001 in the existing adapter/owner and existing tests: when credential Write succeeds but registry Write and credential rollback Delete both fail, retain only the private attempted credential reference, expose nonterminal cleanup-failed, reject replacement authorization, and retry existing credential deletion boundedly before terminal cancellation. Keep the reference out of browser and IPC results. Preserve configuration, manual deadline and unrelated/shared credentials. No new file, production test seam or persistent recovery service. Original corrective paths: internal/probe/t3/oauth.go, internal/probe/t3/client_test.go, internal/app/windows.go and tests/windows/setup_test.go. Existing frontend/IPC tests may verify unchanged cleanup-failed transport/state behavior. All work remains future until guarded application and execution.",
+        "title": "[snoozap/8.2.2.1] Deliver Add T3 on the existing editor by reusing the bounded owner/IPC/bridge setup and one-shot Test plumbing delivered in 8.2.1. Use existing T3 Registry.Setup, verified local endpoint/environment identity, protected credential/binding storage and system-browser OAuth. One-shot T3 Test uses the existing adapter without another scheduler, enabling a rule or acquiring a hold. Retain the 8.4 configuration-revision precondition for final candidate apply. Sign-in refusal, timeout, cancellation, identity/storage failure and invalid or stale apply preserve configuration and manual deadline and clean temporary secrets/bindings safely. Success creates one understandable enabled verified local T3 rule with its failure policy. Do not duplicate application selection or shared operation plumbing. No remote environments, general command dispatcher or arbitrary scripts. Reuse the preserved implementation and repair SZ822-STAMP01-001 in the existing adapter/owner and existing tests: when credential Write succeeds but registry Write and credential rollback Delete both fail, retain only the private attempted credential reference, expose nonterminal cleanup-failed, reject replacement authorization, and retry existing credential deletion boundedly before terminal cancellation. Keep the reference out of browser and IPC results. Preserve configuration, manual deadline and unrelated/shared credentials. No new file, production test seam or persistent recovery service. Original corrective paths: internal/probe/t3/oauth.go, internal/probe/t3/client_test.go, internal/app/windows.go and tests/windows/setup_test.go. Existing frontend/IPC tests may verify unchanged cleanup-failed transport/state behavior. All work remains future until guarded application and execution."
+      },
+      "parent": "snoozap/8.2.2",
+      "role": "implementation",
+      "state": "planned"
     },
     {
+      "display": {
+        "production": [
+          180,
+          300
+        ],
+        "summary": "Control current-user Windows startup from Settings",
+        "tests": [
+          180,
+          300
+        ]
+      },
       "id": "snoozap/8.3",
-      "parent": "snoozap/8",
-      "state": "planned",
-      "role": "implementation",
       "intent": {
-        "title": "[snoozap/8.3] Control current-user Windows startup from Settings",
-        "responsibility": "Add explicit opt-in current-user Windows startup registration and observed status in the existing Settings view. Use the native current-user startup primitive and the exact installed tray executable with safely quoted arguments; disable removes only SnooZap's entry. Surface permission/path/write/readback failure without claiming success. Keep monitoring/battery configuration and manual timer intact. Registration does not start another owner, change system-wide settings, change taskbar preferences or enable remote access.",
+        "acceptance": [
+          "Startup opt-in installs only the current-user entry, disable removes it, and failures do not claim success"
+        ],
+        "dependencies": [
+          "snoozap/8.2.2.1"
+        ],
         "paths": [
           "frontend/settings.ts",
           "frontend/settings.test.ts",
@@ -842,29 +903,17 @@
           "internal/platform/windows/startup_test.go",
           "tests/windows/setup_test.go"
         ],
-        "dependencies": [
-          "snoozap/8.2.2"
-        ],
-        "acceptance": [
-          "Startup opt-in installs only the current-user entry, disable removes it, and failures do not claim success"
-        ]
+        "responsibility": "Add explicit opt-in current-user Windows startup registration and observed status in the existing Settings view. Use the native current-user startup primitive and the exact installed tray executable with safely quoted arguments; disable removes only SnooZap's entry. Surface permission/path/write/readback failure without claiming success. Keep monitoring/battery configuration and manual timer intact. Registration does not start another owner, change system-wide settings, change taskbar preferences or enable remote access.",
+        "title": "[snoozap/8.3] Control current-user Windows startup from Settings"
       },
-      "display": {
-        "summary": "Control current-user Windows startup from Settings",
-        "production": [
-          180,
-          300
-        ],
-        "tests": [
-          180,
-          300
-        ]
-      }
+      "parent": "snoozap/8",
+      "role": "implementation",
+      "state": "planned"
     },
     {
       "id": "snoozap/9",
       "parent": null,
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/9] Provide attached and foreground text operation",
@@ -888,12 +937,90 @@
       "display": {
         "summary": "TUI with the same status and manual controls",
         "production": [
-          600,
-          950
+          1076,
+          1320
         ],
         "tests": [
-          500,
-          850
+          2269,
+          3010
+        ]
+      }
+    },
+    {
+      "id": "snoozap/9.1",
+      "parent": "snoozap/9",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/9.1] Operate the runtime from an attached or foreground TUI",
+        "responsibility": "Deliver Bubble Tea v2.1.1 operational text mode through the existing model.Service and IPC client. Replace the existing CLI tui and run --tui placeholders; preserve console run and no desktop dependency. Foreground TUI owns its runtime and releases it on q, cancellation or terminal error; attached TUI detaches without stopping protection. Render status, reason, mode and remaining time first, with bounded probe/history navigation and visible w/t/a/s/q shortcuts. Manual and timed controls use existing typed commands; no policy engine or extra scheduler. Validate terminal availability before starting an owner; sanitize terminal control sequences, handle resize, disconnect and command uncertainty, and keep terminal IO outside native shutdown. Configuration editing remains in child 9.2.",
+        "paths": [
+          "go.mod",
+          "go.sum",
+          "internal/cli/cli.go",
+          "internal/cli/cli_test.go",
+          "internal/tui/model.go",
+          "internal/tui/views.go",
+          "internal/tui/commands.go",
+          "internal/tui/model_test.go",
+          "tests/windows/tui_test.go"
+        ],
+        "dependencies": [
+          "snoozap/8.3"
+        ],
+        "acceptance": [
+          "Desktop/CLI/TUI snapshots agree during timed/manual/automatic holds, unknown sources and battery/OS failures.",
+          "Foreground q/cancellation/terminal error releases its owned runtime and native holds; attached q/disconnect only detaches and preserves owner configuration/manual timer.",
+          "Resize, keyboard navigation, non-TTY/error paths and disconnect do not change policy or leak the owner.",
+          "Timed-entry dialogs consume w/t/a/s/q as text and send no control until explicit valid confirmation; normal shortcuts remain visible and deterministic."
+        ]
+      },
+      "display": {
+        "summary": "Observed TUI status, controls, history and exact ownership exit",
+        "production": [
+          876,
+          1020
+        ],
+        "tests": [
+          2069,
+          2660
+        ]
+      }
+    },
+    {
+      "id": "snoozap/9.2",
+      "parent": "snoozap/9",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/9.2] Edit configuration through the existing TUI service",
+        "responsibility": "Add bounded configuration editing to the delivered TUI without another runtime, transport, policy engine or credential setup. Load the current configuration and its exact revision into an explicit draft, use existing candidate parsing/validation and Execute with ConfigurationRevision, and preserve draft text/focus during live status updates. Explicit save applies only valid current candidates. Invalid input, stale revision, cancellation before dispatch and confirmed rejected saves preserve the prior configuration and manual timer. A lost response after dispatch is unconfirmed: keep the draft, obtain current configuration and its revision before an explicit retry, and never replay or roll back automatically. Text-entry dialogs consume normal shortcut letters as text; only explicit dialog controls save or cancel. Reuse operational TUI navigation and lifecycle from 9.1; never change ownership or apply on view entry.",
+        "paths": [
+          "internal/tui/model.go",
+          "internal/tui/views.go",
+          "internal/tui/commands.go",
+          "internal/tui/model_test.go",
+          "tests/windows/tui_test.go"
+        ],
+        "dependencies": [
+          "snoozap/9.1"
+        ],
+        "acceptance": [
+          "TUI edits use the same candidate validation and exact configuration-revision precondition as the desktop; invalid/stale edits preserve configuration and manual deadline.",
+          "Text-entry dialogs consume shortcut letters as text, preserve draft/focus during snapshots, and require explicit save/cancel; attached detach and foreground exit keep 9.1 ownership behavior.",
+          "Resize, keyboard navigation, non-TTY/error paths and disconnect do not change policy or leak the owner.",
+          "A save committed before its reply is lost is shown as unconfirmed; refresh observes its actual configuration/revision without automatic replay or rollback, and the manual deadline is preserved."
+        ]
+      },
+      "display": {
+        "summary": "Bounded TUI configuration drafts using existing candidate validation",
+        "production": [
+          200,
+          300
+        ],
+        "tests": [
+          200,
+          350
         ]
       }
     },
@@ -915,7 +1042,7 @@
           "tests/windows/lan_wake_test.go"
         ],
         "dependencies": [
-          "snoozap/9"
+          "snoozap/9.2"
         ],
         "acceptance": [
           "Awake-to-sleep targets remain remembered; wrong-network, interface replacement, full registry, malformed discovery and incompatible versions are truthful.",

@@ -7,10 +7,11 @@ rare restart race, and never automatically shut it down. See
 [WSL evidence and decision](supporting/implementation-plan/wsl-lifecycle-evidence.md)
 and [rename provenance](supporting/rename-notes.md). Original reviews remain
 historical evidence; current helper-owned proofs bind the reviewed bytes.
-The owner approved the final eighteen-slice plan, implementation and checkpoint
-commits. Remote reviews and draft PR-stack publication are selected, including
-publishing the initial design baseline to `main`. Product implementation has not
-started. Merges and release publication are not authorized.
+The owner approved implementation and checkpoint commits under the retained
+campaign. Remote reviews and PR-stack publication remain selected. The Windows
+console, probes, desktop setup and startup slices through 8.3 are complete in
+the campaign. The reviewed TUI split into 9.1 and 9.2 is now admitted. Merges and
+release publication are not authorized.
 
 Keep the local computer awake for selected work, with immediate manual controls
 and clear reasons. Build Windows first, then Mac, then Linux. Optional LAN/Tailscale
@@ -27,32 +28,46 @@ uses [one ordered slice inventory](slices.json). Shared engine and full Windows
 work precede Mac investigation/port/closed-lid verification, then Linux. Estimates
 count final incremental nonblank physical production/test lines, not edit churn.
 
-Next step: establish the approved scoped baseline checkpoint, verify clean
-committed inputs and classification, then start Windows delivery under remote
-review with draft PR-stack publication. The baseline will retain the design,
-selected support, review sidecars and an applicable classification policy before
-product work. Review scratch and external authority ledgers remain outside the
-committed product inputs.
+Next step: prepare the current pre-work assessment and growth enrollment for
+9.1, then implement attached and foreground TUI status, controls and lifecycle.
+9.2 follows with bounded configuration editing over the same service and exact
+revision precondition. The ordinary replan succeeded after the installed AWD
+fix preserved completed recovery history; no TUI product code is written yet.
 
-Windows is the first actionable delivery after the baseline and admission gates. Full-project
-readiness remains partial because the Mac closed-lid mechanism is owner-deferred.
+Windows delivery is in progress. Full-project readiness remains partial because the Mac closed-lid mechanism is owner-deferred.
 Complete native Windows/WSL acceptance before real-Mac investigation. Obtain the
 Mac mechanism/privilege/installation decision and affected review before its
-dependent implementation. Complete Mac acceptance before Linux. All eighteen
-slices remain in scope; no release publication or hardware acceptance is implied.
+dependent implementation. Complete Mac acceptance before Linux. The complete agreed project
+remains in scope; no release publication or hardware acceptance is implied.
 
 <!-- awd:slice-table:start -->
 | Status | Slice ID | Short description | Production lines | Test lines |
 | --- | --- | --- | ---: | ---: |
-| ⏳ Pending | `snoozap/1` | Usable Windows manual console control | 650–950 | 700–1,100 |
-| ⏳ Pending | `snoozap/2` | Application rules, battery and timed controls | 800–1,200 | 1,100–1,650 |
-| ⏳ Pending | `snoozap/3` | Safe settings, credentials and diagnostics | 650–1,000 | 550–900 |
-| ⏳ Pending | `snoozap/4` | One per-user owner and local command interface | 650–1,000 | 650–1,000 |
-| ⏳ Pending | `snoozap/5` | T3 OAuth and local Windows/WSL probes | 1,000–1,500 | 1,000–1,600 |
-| ⏳ Pending | `snoozap/6` | Typed HTTP checks and probe scheduling | 450–700 | 550–850 |
-| ⏳ Pending | `snoozap/7` | Tray and status window usable without setup | 650–1,000 | 500–800 |
-| ⏳ Pending | `snoozap/8` | Add T3/apps, edit rules and inspect history | 850–1,350 | 700–1,100 |
-| ⏳ Pending | `snoozap/9` | TUI with the same status and manual controls | 600–950 | 500–850 |
+| ✅ Done | `snoozap/1` | Usable Windows manual console control | 650–950 | 700–1,100 |
+| ✅ Done | `snoozap/2` | Application rules, battery and timed controls | 800–1,200 | 1,100–1,650 |
+| ✅ Done | `snoozap/3` | Safe settings, credentials and diagnostics | 650–1,000 | 550–900 |
+| ✅ Done | `snoozap/4` | One per-user owner and local command interface | 650–1,000 | 650–1,000 |
+| ↪ Replaced | `snoozap/5` | T3 OAuth and local Windows/WSL probes | 1,000–1,500 | 1,000–1,600 |
+| ✅ Done | `snoozap/5.1` | T3 OAuth and local Windows/WSL probes | 1,000–1,500 | 1,000–1,600 |
+| ↪ Replaced | `snoozap/6` | Typed HTTP checks and probe scheduling | 450–700 | 550–850 |
+| ✅ Done | `snoozap/6.1` | Typed HTTP checks and probe scheduling | 450–700 | 550–850 |
+| ↪ Replaced | `snoozap/7` | Tray and status window usable without setup | 650–1,000 | 500–800 |
+| ✅ Done | `snoozap/7.1` | Direct native tray controls sharing the existing runtime | 450–650 | 350–550 |
+| ✅ Done | `snoozap/19` | Cross-platform build and automated test CI | 30–60 | 100–180 |
+| ↪ Replaced | `snoozap/7.2` | Accessible status window using the delivered tray and Service | 400–650 | 350–550 |
+| ✅ Done | `snoozap/7.2.1` | Accessible status window with exact-origin Service isolation | 450–750 | 450–750 |
+| ↪ Replaced | `snoozap/8` | Add T3/apps, edit rules and inspect history | 850–1,350 | 700–1,100 |
+| ✅ Done | `snoozap/8.1` | Edit rules, settings and safe history in the desktop | 650–950 | 600–900 |
+| ↪ Replaced | `snoozap/8.4` | Reject stale desktop configuration saves | 120–260 | 180–360 |
+| ✅ Done | `snoozap/8.4.1` | Reject stale desktop configuration saves | 120–260 | 180–360 |
+| ↪ Replaced | `snoozap/8.2` | Add local applications and authorize T3 from the desktop | 650–950 | 600–900 |
+| ✅ Done | `snoozap/8.2.1` | Add native and WSL application rules from the desktop | 250–350 | 220–330 |
+| ↪ Replaced | `snoozap/8.2.2` | Authorize verified local T3 rules from the desktop | 400–600 | 380–570 |
+| ✅ Done | `snoozap/8.2.2.1` | Recover complete local T3 setup and retry temporary-secret cleanup | 452–600 | 650–800 |
+| ✅ Done | `snoozap/8.3` | Control current-user Windows startup from Settings | 180–300 | 180–300 |
+| ↪ Replaced | `snoozap/9` | TUI with the same status and manual controls | 1,076–1,320 | 2,269–3,010 |
+| ⏳ Pending | `snoozap/9.1` | Observed TUI status, controls, history and exact ownership exit | 876–1,020 | 2,069–2,660 |
+| ⏳ Pending | `snoozap/9.2` | Bounded TUI configuration drafts using existing candidate validation | 200–300 | 200–350 |
 | ⏳ Pending | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
 | ⏳ Pending | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
 | ⏳ Pending | `snoozap/12` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
@@ -62,5 +77,5 @@ slices remain in scope; no release publication or hardware acceptance is implied
 | ⏳ Pending | `snoozap/16` | Mac app/CLI and physical platform acceptance | 250–500 | 600–1,000 |
 | ⏳ Pending | `snoozap/17` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
 | ⏳ Pending | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
-| | **Project total** | Current slices; replaced parents excluded. | **10,850–17,450** | **12,000–19,400** |
+| | **Project total** | Current slices; replaced parents excluded. | **12,408–19,390** | **15,299–23,830** |
 <!-- awd:slice-table:end -->
