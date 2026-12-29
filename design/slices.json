@@ -949,7 +949,7 @@
     {
       "id": "snoozap/9.1",
       "parent": "snoozap/9",
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/9.1] Operate the runtime from an attached or foreground TUI",
@@ -988,6 +988,138 @@
       }
     },
     {
+      "id": "snoozap/9.1.1",
+      "parent": "snoozap/9.1",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/9.1.1] Bind an attached client to one owner lifetime",
+        "responsibility": "Give an attached client a single-owner mode. The client stays on the one listener lifetime that it verified first. It never sends an operation to a replacement owner. Ordinary clients, foreground services, the OS-user checks, model.Service and protocol Version 1 stay as they are.\n\nOwner ID. Each Listen creates one fresh 128-bit random ID before it creates its first pipe. It passes the same ID to every ServeConn call of this listener, as a new last argument. It reads the ID with io.ReadFull from one unexported io.Reader variable in internal/ipc/protocol.go. The default is crypto/rand.Reader; crypto/rand.Read cannot return an error in this Go version, so a test could not make it fail. If the read fails, Listen returns an error and no pipe exists. internal/app/windows.go already cleans up after any ipc.Listen error. The ID only tells lifetimes apart. It grants no authority and is not logged or stored.\n\nWire contract. The new Version 1 operation is “owner-identity”. It takes no arguments: args is absent or {}. Other arguments get the existing invalid-input error. The result is {\"owner_id\":\"<ID>\"}, where <ID> is exactly 32 lowercase hexadecimal characters. ServeConn answers it in its request loop. It does not reach the Service and is not cached as a mutation. A single-owner client sends it as the first frame of each new connection, with its own request ID. It then sends the operation on that same connection. As today, a client ignores extra response fields. An older owner answers with its existing “unavailable” error.\n\nBinding. Only the first Subscribe binds the client. The client is bound when that call accepts a valid ID on its connection, before its first snapshot arrives. Every other call, also a second Subscribe, waits for this and does not dial. The wait ends at the first of these events: binding ends; the caller's context ends, which returns its context error; Client.Close, which returns model.ErrStopped; or ioTimeout (5 seconds), which returns “Owner connection is not ready; inspect current status before retrying”. The last three change no client state. A released call then checks the ID on its own connection before it sends its operation. If binding fails, that result is final. All waiting and later calls return the same result without a dial. There is no retry, redial or rebind. A new client can attach deliberately.\n\nThe guard is in the shared open and call path of internal/ipc/protocol.go. It therefore covers Snapshot, Subscribe, Execute, History, ClearHistory, ExportConfig, SetupApplication and SetupT3.",
+        "paths": [
+          "internal/ipc/protocol.go",
+          "internal/ipc/windows.go",
+          "internal/ipc/protocol_test.go"
+        ],
+        "dependencies": [
+          "snoozap/8.3"
+        ],
+        "acceptance": [
+          "Keep snoozap91-attached-owner-replacement open until the IPC and integrated tests pass. Scope: slices 9.1.1–9.1.3 cover only the attached TUI. The desktop app attached to an existing owner still uses an unguarded client (internal/desktop/app.go). The owner decided that this is separate work after 9.1 and that it must be complete before the Windows release. These slices do not resolve it. A receives each valid command at most once. B receives no mutation frame or Service mutation from A's session. No retry, reconnect or automatic rebind. A new client can deliberately attach to B.",
+          "Failures of the first Subscribe before the client is bound. The caller comes first. A call whose context has ended, or that follows Client.Close, returns its context error or model.ErrStopped before it binds or waits. If the context of the first Subscribe ends during its dial or ID exchange, the result is its context error; if Client.Close ended it, the result is model.ErrStopped. In all other cases the cause decides. A missing owner returns model.ErrNoInstance, so the attached CLI exits 3 as today. Any other dial failure returns the error of the dialer, for example for a busy pipe or another OS user. A failed deadline, write or read in the ID exchange, also EOF, timeout or an invalid frame length, returns “Cannot verify the local SnooZap owner”. A complete reply that is not a valid ID returns “Incompatible local protocol; upgrade SnooZap clients and owner together”. This covers an error reply, invalid JSON, another version or request ID, and a missing, wrong-length or non-lowercase-hexadecimal owner_id. The result of a failed bind is final. None contains “protection is unconfirmed” and none records owner loss. The client starts no other runtime.",
+          "Owner loss of a bound client. The caller comes first. If the caller's context ends, also by its deadline, before the operation is sent, the call returns the context error, and the client stays bound and usable. If Client.Close ends the call in that phase, it returns model.ErrStopped. A subscription that ends because its own context ended or the client was closed only closes its channel. None of these is owner loss. In all other cases these events are owner loss: a failed dial, a failed ID exchange or another valid ID before the operation is sent; and the end of a subscription after its first snapshot was delivered, by a read failure, an error reply or an invalid snapshot. The error is “Owner connection lost; protection is unconfirmed”. If the reply was not a valid ID, it is “Incompatible local protocol; upgrade SnooZap clients and owner together; protection is unconfirmed”. Neither matches model.ErrStopped or model.ErrNoInstance. The first recorded loss is final; only a confirmed stop replaces it. It closes every active update channel. Each pending call that is classified later returns it, also when its own I/O succeeded. Later calls return it without a dial.",
+          "Failures after the ID check. If setting the operation deadline, writing all or part of the operation frame, or reading its reply fails, the call returns the error that an ordinary client returns. It records no loss, the operation is never sent again, and the client stays bound. This includes a call that its context or Client.Close ends in this phase. The same applies to a Subscribe until its first snapshot is delivered, also for an invalid first snapshot or a failure to clear the read deadline. If loss was recorded before the call is classified, the call returns the loss. An error reply from the owner keeps its existing meaning. The screen keeps mode changes locked until an explicit successful refresh.",
+          "Confirmed stop. A stop call that receives a successful reply returns success, also when a loss was recorded while it was pending; it is the only exception to the pending-call loss rule. Later calls then return model.ErrStopped and update channels close without a loss. This also replaces a loss that was recorded while stop was pending, because a stopping owner can close its subscriptions before it sends that reply.",
+          "Activation. Export ipc.EnableSingleOwner(service model.Service) error in internal/ipc/protocol.go. It accepts only a fresh *ipc.Client that has had no operation. For a used client or another non-nil Service it closes that Service and returns an error. For nil it returns an error and closes nothing. It is the only way to turn the guard on. cmd/snoozap/main.go does not change.",
+          "Keep the existing frame limits, deadlines, request IDs, SID verification and error hygiene. Reassess the unresolved design finding against actual evidence before dependent work. No new scheduler, protocol transport, remote operations, controller or change to engine policy.",
+          "Verification: Portable tests in internal/ipc/protocol_test.go use the real framed client and server over connection pairs, and scripted owners that count operation frames. Run them with the race detector.\n- Wire contract: a round trip through ServeConn; other arguments refused; no Service call. For the first Subscribe and for a bound client, test each invalid reply named in the checks, and an older owner that answers “unavailable”. Ordinary requests to that older owner still work.\n- Binding: every operation except Subscribe as the first call, with no Subscribe started, with a caller deadline and with the 5-second limit; Client.Close while a call waits; and concurrent calls that wait while the first Subscribe dials. For each failure named in the checks, require the same result for all waiting and later calls, one dial, no operation frame and no loss.\n- Replacement: bind to A, replace it with B and call every operation. Require the loss error, no operation frame and no Service call at B, and a closed update channel. Repeat with equal snapshot sequence numbers, and with a close between the ID check and the write. A fresh client can attach to B.",
+          "Verification: Failures after the ID check: a failed operation deadline, a write that fails before any byte and after a partial frame, EOF and timeout of the reply, an invalid first snapshot, and a failed clearing of the read deadline. Require the error of an ordinary client, which does not contain “protection is unconfirmed”, no loss, one send, and a next call that succeeds. For the first Subscribe, also require that a waiting Snapshot succeeds before the first snapshot of the Subscribe arrives.\n- Order: loss recorded before a pending reply is released, and the reverse. Stop confirmed with the subscription closed before and after its reply; require a successful stop result in both orders. For a bound client, end the caller's context during the dial, the ID check and the reply, and end the context of a subscription. Include a caller deadline that ends the connection just before the context reports it. Require no loss and a next call that succeeds. Do the same with Client.Close and require no loss and model.ErrStopped for the next call. A context that ends during the dial or ID check of the first Subscribe gives all waiting and later calls its context error.\n- Activation: a fresh client, a used client, another Service and nil. ID source: an error and too few bytes; the test restores the source.\n- For setup calls use valid requests, because invalid input is refused before a connection opens.",
+          "Verification: Native Windows test, in TestNativeWindowsPipeAttachmentAndLifetime or next to it, under the existing Windows and SNOOZAP_NATIVE_ACCEPTANCE=1 gate. Two connections to one Listen return the same ID; a new Listen returns another ID. A client bound to A refuses B with “protection is unconfirmed”, and B's Service gets no call. A fresh client attaches to B. With a failing ID source, Listen returns an error and no pipe with that name exists; after the source is restored, Listen succeeds. Also run the full IPC package tests, vet and the Windows build. The ConPTY checks belong to 9.1.2 and 9.1.3."
+        ]
+      },
+      "display": {
+        "summary": "Bind attached IPC operations to one owner lifetime",
+        "production": [
+          180,
+          230
+        ],
+        "tests": [
+          460,
+          650
+        ]
+      }
+    },
+    {
+      "id": "snoozap/9.1.2",
+      "parent": "snoozap/9.1",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/9.1.2] Show live status in a basic terminal screen",
+        "responsibility": "Provide a read-only terminal screen on the accepted owner check. `snoozap run --tui` owns a foreground runtime. `snoozap tui` attaches to an existing owner. The screen shows live status and limitations, refreshes on r, scrolls its status lines with up/down, and exits on q or Ctrl+C. It sends no mode, timer, configuration or History request. Those controls and the Probes and History pages belong to 9.1.3. This unit is useful on its own and shows no control that it does not have.\n\nThe preserved draft and the prototypes are identified by location and SHA-256 in design/supporting/implementation-plan/engineering-evidence.md; stop if they differ. They are not in the repository tree. Reuse the preserved session code in internal/tui/commands.go unchanged: terminal checks, bounded output, cleanup, subscription and refresh. Reduce the preserved model.go and views.go to this screen; the preserved work in progress keeps the rest for 9.1.3.\n\nIn internal/cli/cli.go, after the attached Connector returns and before tui.Run, call `ipc.EnableSingleOwner(service)`. On error, return through the existing CLI failure path; the helper has already closed the service. cmd/snoozap/main.go and model.Service do not change. A foreground runtime uses its in-process Service and needs no owner check.\n\nOwner loss after binding ends the session through the closed-stream path of the preserved session code with exit 1 and an error containing “protection is unconfirmed”. A missing owner before binding is not owner loss: the attached CLI ends with model.ErrNoInstance and exit 3, as today. The desktop app attached to an existing owner still uses an unguarded client (internal/desktop/app.go). The owner decided that this is separate work after 9.1 and that it must be complete before the Windows release. These slices do not resolve it.",
+        "paths": [
+          "go.mod",
+          "go.sum",
+          "internal/cli/cli.go",
+          "internal/cli/cli_test.go",
+          "internal/tui/commands.go",
+          "internal/tui/model.go",
+          "internal/tui/model_test.go",
+          "internal/tui/views.go",
+          "tests/windows/tui_test.go"
+        ],
+        "dependencies": [
+          "snoozap/9.1.1"
+        ],
+        "acceptance": [
+          "Session: a non-TTY start is refused before a runtime starts or a Connector runs. In a foreground session q, Ctrl+C, cancellation of the caller's context, a terminal I/O error and a panic each stop its runtime and release its hold, also when terminal output is blocked. When another client stops that runtime, the foreground session exits 0 without “protection is unconfirmed”. In an attached session the same exits only detach; mode, timer and hold of the owner do not change. Console modes are restored on every exit. Genuine I/O, panic and cleanup errors are reported. The exit key reads “q stop/release” in a foreground session and “q detach” in an attached session, so detaching never looks like stopping protection.",
+          "Progress on snoozap91-attached-owner-replacement: the attached CLI enables the owner check before the first operation. A service that is not a fresh IPC client is refused before tui.Run. When owner A is replaced by B, the session exits 1 with “protection is unconfirmed” and B receives no operation from it. With no owner, the exit code is 3 without that message. The finding stays open until 9.1.3 proves the same for mode changes and History.",
+          "Progress on snoozap91-native-failure-hidden: a native failure and a configuration error appear on separate lines, “Native failure:” and “Configuration:”, also when both exist. The labels stay readable when the reason is clipped. A failed refresh shows “State not confirmed; r refresh” together with the last observed state. The finding stays open until 9.1.3 proves the same on every page and with locked mode changes.",
+          "Resolve snoozap91-conpty-startup-readiness: tests wait for the text “Selected: ”, which appears only after the first owner snapshot. The disconnected screen shows “Mode unavailable” and cannot satisfy that wait. The accepted native hold is asserted before q is sent. All waits have time limits.",
+          "Layout: at 32 columns by 10 rows the title, both failure lines, the selected mode with remaining time, the refresh instruction, the exit key and one detail row stay visible. Other lines yield first. A heading that does not fit with the “SnooZap | ” prefix is shown without it. Remaining milliseconds are first rounded up to seconds. The full line is “Selected: <mode> | <m>m <ss>s remaining; then Auto” and is used when all of it fits the actual width. Otherwise the line is “Selected: <mode> | <n>m”, with minutes rounded up, and “Selected: <mode> | >99999m” above 99999 minutes. Widths are terminal cells. A smaller terminal shows the resize hint and q still works.",
+          "Snapshot agreement, kept from the replaced 9.1: the screen shows the same Service snapshot as the desktop and CLI during timed, manual and automatic holds, unknown sources and battery/OS failures. A portable table test gives one snapshot of each case to the screen and to the existing CLI status output and requires the same mode, hold, OS acceptance, reason and remaining time. A native test compares an attached screen with `status --json` for a timed, a manual and an automatic hold.",
+          "Untrusted text, kept from the replaced 9.1: terminal control sequences in displayed text are removed and cannot reach the terminal.",
+          "Verification: Portable tests in internal/tui: status cases with native, configuration, battery, unknown and unconfirmed states; failed, stale and later successful refresh; older snapshots ignored; scrolling; resize; both owner types; and the preserved session tests for blocked output, restore failure, cancellation, panic and disconnect. For each foreground exit path, require one Service close. Stop a foreground runtime from outside and require exit 0. Table tests cover the 32x10 layout, the exact width boundary between the full and short remaining-time lines, these values (full time; short time): 0 ms (0m 00s; 0m), 59,000 ms (0m 59s; 1m), 61,000 ms (1m 01s; 2m), 5,999,940,000 ms (99999m 00s; 99999m) and 6,000,000,000 ms (100000m 00s; >99999m), and cell widths of all fixed labels.",
+          "Verification: Windows ConPTY tests in tests/windows/tui_test.go, through the preserved child process and the real cli.Run entry. The parent test process runs the owners, as the preserved attached case already does. The preserved child test file already supplies the Connector to cli.Run. One environment setting selects it: the normal ipc.NewClient(ipc.Dial), the same client with a waiting Dialer, or a Service that is not an IPC client. The first dial of a session is always the initial Subscribe. It never waits. The waiting Dialer stops only the second dial, which belongs to the first request that the test sends. It writes one marker file, then waits until the parent writes a second marker file or until the dial context ends. The preserved harness already uses marker files between the two processes. For replacement, both owners are recording model.Services behind ipc.Listen in the parent. With the waiting Dialer, the test first sends its key and waits for the first marker, so the waiting dial is that request. Only then the parent closes A's update channels before it closes A's listener. This ends the subscription worker, so the listener closes at once instead of using its 5-second drain limit. The parent then starts B and writes the second marker. The session normally sees the closed subscription first and may exit before the marker; both orders are valid. No production code changes for these tests.",
+          "Verification: With that fixture, prove: replacement while idle; replacement while a refresh waits at the second dial; no owner (exit 3); unsupported Service (refused before the screen starts); and attached quit with an unchanged owner timer and hold. waitExit and the child take the expected exit code. In the foreground case the parent sets a one-hour Awake timer through its own IPC client, waits for “Keeping awake”, checks the accepted native hold, sends q, and checks that the owner is gone.",
+          "Verification: Run focused package tests, the race detector, vet, repository validation and the standard-user Windows build. Run the ConPTY foreground and attached cases at least 40 times on the final bytes. Investigate every timeout; do not hide it with retries."
+        ]
+      },
+      "display": {
+        "summary": "Basic terminal screen: live status, refresh and clean exit",
+        "production": [
+          563,
+          600
+        ],
+        "tests": [
+          1265,
+          1450
+        ]
+      }
+    },
+    {
+      "id": "snoozap/9.1.3",
+      "parent": "snoozap/9.1",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/9.1.3] Add terminal controls, timer entry, Probes and History",
+        "responsibility": "Add mode controls, timer entry, and the Probes and History pages to the accepted basic screen, reusing the preserved draft that 9.1.2 identifies. w, a and s request Awake, Auto and Allow sleep. t opens timer entry. p, h and Tab change pages. All requests use the existing Service operations; there is no new policy, configuration editing or IPC change.\n\nOne request at a time: History, refresh and every mode change set busy and are refused while busy is set. Only the reply to that request clears busy. Page changes, pushed snapshots and resize do not clear it. So a second History load cannot start before the first reply, and no request generation is needed.\n\nHistory has one loader for h and Tab. Entering History shows the page at once, clears old records and starts a load. A separate historyState holds loading, failed or loaded, so other replies cannot change it. A reply that arrives after the user left History only clears busy. The next entry always starts a new load.",
+        "paths": [
+          "internal/tui/model.go",
+          "internal/tui/model_test.go",
+          "internal/tui/views.go",
+          "tests/windows/tui_test.go"
+        ],
+        "dependencies": [
+          "snoozap/9.1.2"
+        ],
+        "acceptance": [
+          "Resolve snoozap91-tab-history-unloaded: h and Tab use the same bounded load. On the History page, h loads again. While any request is busy, both are refused and the page does not change to History. The page shows “History loading”, “History unavailable; h retry”, “History empty” or only the records of the latest load. Old records are never shown as current. A refresh or mode reply does not change the History state. Duration and optional HTTP status stay visible.",
+          "Resolve snoozap91-allow-sleep-effect-undisclosed: wherever s is available, the line “s releases hold; no Sleep cmd” is visible. It says that s releases the sleep-prevention request and sends no Sleep command.",
+          "Resolve snoozap91-native-failure-hidden: both failure lines from 9.1.2 stay visible on every page and together with an unconfirmed mode change. A mode change is unconfirmed after any error from Execute or an invalid snapshot, in foreground and attached sessions alike. A snapshot returned together with an error is not used; a pushed or refreshed snapshot then shows the native failure. After an unconfirmed change or a failed refresh, “Mode changes locked; r refresh” is shown in place of the 9.1.2 text “State not confirmed; r refresh”, w, t, a and s do nothing, and only an explicit successful refresh unlocks them. Nothing is sent again.",
+          "Resolve snoozap91-attached-owner-replacement: when owner A is replaced by B while a mode change or a History load is waiting, B receives no operation, the session exits 1 with “protection is unconfirmed”, and B keeps its own mode, timer and configuration.",
+          "Timer entry: while the user types, shortcut letters are text. Nothing is sent before Enter confirms a complete, visible, positive duration. Esc cancels. A small terminal keeps the draft and cannot confirm it.",
+          "Layout: at 32 columns by 10 rows with both failures and locked mode changes, the ten rows are title, native failure, configuration, selected mode with time, refresh instruction, one detail row, Allow sleep effect, w/t/a, s with the exit key, and p/h/Tab with r. The 9.1.2 layout rules otherwise stay unchanged.",
+          "Snapshot agreement, kept from the replaced 9.1: after a confirmed w, t, a or s, and on the Status, Probes and History pages, the screen shows the mode, hold, OS acceptance and remaining time of the owner's current snapshot. A portable test covers each control on each page. A native test compares an attached screen with `status --json` after each control.",
+          "Verification: Portable tests in internal/tui: each mode command once; unconfirmed change for both owner types, also when a foreground Execute returns a valid snapshot with a native error; locked keys, failed and successful refresh; timer entry, paste, invalid and hidden durations; Probes and History scrolling; untrusted text; and the 32x10 layout with both failures on each page, checked in terminal cells.",
+          "Verification: History order test: start load A, leave History, then try h and Tab and deliver a pushed snapshot. Require one History call, no change to the History page, and busy still set. Release reply A, once as success and once as failure. Require unchanged page and records, and busy cleared. Enter History again. Require a second call, the loading state, and only the records of the second reply. Also test failure then h, an empty result, and refresh and mode replies while History shows failed or empty.",
+          "Verification: Windows ConPTY tests with the 9.1.2 fixture: timer entry in a foreground session with an accepted hold before q; Allow sleep waiting at the second dial while A is replaced by B; and, in a separate session, a History load waiting in the same way. Both replacement cases must give exit 1, the message, and no operation on B.",
+          "Verification: Run focused package tests, the race detector, vet, repository validation and the standard-user Windows build. Run the ConPTY foreground and attached cases at least 40 times on the final bytes. All five findings need current review and test evidence before 9.1 is accepted."
+        ]
+      },
+      "display": {
+        "summary": "Terminal controls, timer entry, Probes and History pages",
+        "production": [
+          133,
+          190
+        ],
+        "tests": [
+          344,
+          560
+        ]
+      }
+    },
+    {
       "id": "snoozap/9.2",
       "parent": "snoozap/9",
       "state": "planned",
@@ -1003,7 +1135,7 @@
           "tests/windows/tui_test.go"
         ],
         "dependencies": [
-          "snoozap/9.1"
+          "snoozap/9.1.3"
         ],
         "acceptance": [
           "TUI edits use the same candidate validation and exact configuration-revision precondition as the desktop; invalid/stale edits preserve configuration and manual deadline.",

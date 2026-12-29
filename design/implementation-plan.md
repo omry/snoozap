@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "c9f1a03d0a359e975203206f7df1d8871fc79fb9570223603618dd350f20cce7"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "0050c37ec59a705eca05e7143a98971f530fb96c092d29f3238bc72323166e9d"}
 ---
 # SnooZap implementation plan
 
@@ -423,16 +423,44 @@ Windows taskbar pin preferences. A foreground TUI owner exits cleanly on q;
 an attached TUI detaches without stopping protection. Shortcut letters become
 ordinary text inside editing dialogs.
 
-Slice 9 is delivered in two independently testable leaves while retaining its
-original 600–950 production and 500–850 test line envelope. Slice 9.1 owns terminal
-attachment/foreground lifetime, observed status, manual/timed controls and
-probe/history navigation. It also owns the existing CLI integration and exact
-Bubble Tea v2.1.1 module pin. Slice 9.2 adds bounded configuration drafts using
-the same candidate validation and exact configuration-revision precondition.
-A lost save reply is unconfirmed; refresh configuration and its revision before
-an explicit retry, without automatic replay or rollback.
-Both use the existing Service; terminal rendering never owns policy or blocks
-native shutdown. The replaced 9 entry preserves its original admitted intent.
+Slice 9 is delivered in four independently testable leaves, in this order.
+Slice 9.1 is replaced by 9.1.1, 9.1.2 and 9.1.3; slice 9.2 follows 9.1.3.
+
+- Slice 9.1.1 binds an attached IPC client to the one owner lifetime that it
+  verified first. It never sends an operation to a replacement owner.
+- Slice 9.1.2 adds the terminal session, foreground and attached lifetime, live
+  observed status, refresh and clean exit. It owns the existing CLI integration
+  and the exact Bubble Tea v2.1.1 module pin. It has no controls.
+- Slice 9.1.3 adds manual and timed controls, timer entry, and the Probes and
+  History pages.
+- Slice 9.2 adds bounded configuration drafts using the same candidate validation
+  and exact configuration-revision precondition. A lost save reply is
+  unconfirmed; refresh configuration and its revision before an explicit retry,
+  without automatic replay or rollback.
+
+All four use the existing Service; terminal rendering never owns policy or blocks
+native shutdown. The leaves divide the replaced 9.1 contract as follows:
+
+| Replaced 9.1 check | Owning leaves |
+| --- | --- |
+| Snapshots agree with desktop and CLI in every mode, unknown source and failure | 9.1.2 for status; 9.1.3 on every page and after mode changes |
+| Foreground exit releases the owned runtime and holds; attached exit only detaches | 9.1.2; 9.1.1 and 9.1.3 for a replaced owner |
+| Resize, keyboard, non-TTY, error paths and disconnect change no policy | 9.1.2; 9.1.3 for its own keys and pages |
+| Timer entry takes shortcut letters as text and sends nothing before confirmation | 9.1.3 |
+
+Each leaf is limited to 750 physical production additions plus deletions. Stop
+and replan a leaf that would exceed this limit. This limit applies only to these
+four leaves. [Measured prototypes](supporting/implementation-plan/engineering-evidence.md#slice-91-draft-and-prototypes) raised the
+Slice 9 envelope from 600–950 production and 500–850 test lines to 1,076–1,320
+and 2,269–3,010. The replaced 9 and 9.1 entries preserve their original admitted
+intent.
+
+The desktop app attached to an existing owner still uses a client without this
+owner check. The owner decided that this is separate work after 9.1 and that it
+must be complete before the Windows release. Slices 9.1.1–9.1.3 do not resolve it.
+This is a release gate: do not accept slice 12 or call Windows delivered until a
+reviewed slice has added this check to the desktop app. That slice does not exist
+yet; add it through a reviewed replan before slice 12 starts.
 
 ## Wake networking and target lifecycle
 
@@ -624,7 +652,7 @@ dependencies and disposable probes. Do not use added-plus-removed edit churn.
 Shared foundations/tests are counted once in their owning Windows prerequisite.
 Every canonical slice has separate inclusive production/test line ranges.
 
-Project envelope: **11,932–19,020 production lines** and **13,530–21,670 test
+Project envelope: **12,408–19,390 production lines** and **15,299–23,830 test
 lines**. This includes a conditional Mac closed-lid envelope of 800–1,600 production
 and 900–1,800 test lines, not a chosen mechanism or a ready implementation task.
 The design investigation counts zero shipped/test code because it delivers
