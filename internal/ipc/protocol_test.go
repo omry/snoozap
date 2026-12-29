@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -135,7 +136,7 @@ func testDial(t *testing.T, s model.Service) Dialer {
 	t.Cleanup(cancel)
 	return func(context.Context) (Conn, error) {
 		a, b := net.Pipe()
-		go ServeConn(ctx, b, s)
+		go ServeConn(ctx, b, s, strings.Repeat("a", 32))
 		return a, nil
 	}
 }
@@ -524,7 +525,7 @@ func TestStalledOrDisconnectedClientCannotBlockOwnerOrShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a, b := net.Pipe()
 	done := make(chan struct{})
-	go func() { ServeConn(ctx, b, e); close(done) }()
+	go func() { ServeConn(ctx, b, e, strings.Repeat("a", 32)); close(done) }()
 	// A partial frame must not occupy the owner goroutine.
 	if _, err := a.Write([]byte{1, 0}); err != nil {
 		t.Fatal(err)
@@ -641,7 +642,7 @@ func TestSlowSubscriptionWriteDeadlineLeavesOwnerResponsive(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	done := make(chan struct{})
-	go func() { ServeConn(context.Background(), b, e); close(done) }()
+	go func() { ServeConn(context.Background(), b, e, strings.Repeat("a", 32)); close(done) }()
 	if err := writeFrame(a, []byte(`{"version":1,"id":"slow","operation":"subscribe"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -1034,5 +1035,833 @@ public static class SnooZapPipeAccess {
 	defer client.Close(context.Background())
 	if _, err := client.Snapshot(ctx); err != nil {
 		t.Fatal("denied probes affected legitimate owner access", err)
+	}
+}
+
+const idA, idB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+// owner is a scripted owner. frames counts operation frames, not ID checks.
+type owner struct {
+	t        *testing.T
+	identity func(id string) []byte      // nil closes
+	op       func(c net.Conn, r request) // after identity
+	frames   atomic.Int32
+}
+
+func good(id string) func(string) []byte {
+	return func(r string) []byte { return result(r, ownerIdentity{id}, nil) }
+}
+func (o *owner) conn() Conn {
+	a, b := net.Pipe()
+	go func() {
+		defer b.Close()
+		d, err := readFrame(b)
+		if err != nil {
+			return
+		}
+		var r request
+		_ = json.Unmarshal(d, &r)
+		if r.Operation != identityOp {
+			o.t.Errorf("first frame %q", r.Operation)
+		}
+		reply := o.identity(r.ID)
+		if reply == nil {
+			return
+		}
+		if writeFrame(b, reply) != nil {
+			return
+		}
+		if d, err = readFrame(b); err != nil {
+			return
+		}
+		o.frames.Add(1)
+		_ = json.Unmarshal(d, &r)
+		if o.op != nil {
+			o.op(b, r)
+		}
+	}()
+	return a
+}
+
+var snap = model.Snapshot{SchemaVersion: 1, Mode: model.Auto}
+
+func serve(c net.Conn, r request) {
+	_ = writeFrame(c, result(r.ID, snap, nil))
+	if r.Operation == "subscribe" {
+		_, _ = io.Copy(io.Discard, c)
+	}
+}
+func guarded(t *testing.T, d Dialer) *Client {
+	c := NewClient(d)
+	if err := EnableSingleOwner(c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close(context.Background()) })
+	return c
+}
+func calls(c *Client) map[string]func(context.Context) error {
+	return map[string]func(context.Context) error{
+		"snapshot":  func(x context.Context) error { _, e := c.Snapshot(x); return e },
+		"subscribe": func(x context.Context) error { _, e := c.Subscribe(x); return e },
+		"execute": func(x context.Context) error {
+			_, e := c.Execute(x, model.Command{Operation: "mode", Mode: model.Awake})
+			return e
+		},
+		"history": func(x context.Context) error { _, e := c.History(x); return e },
+		"clear":   func(x context.Context) error { return c.ClearHistory(x) },
+		"export":  func(x context.Context) error { _, e := c.ExportConfig(x); return e },
+		"app": func(x context.Context) error {
+			_, e := c.SetupApplication(x, model.ApplicationRequest{Action: "list"})
+			return e
+		},
+		"t3": func(x context.Context) error {
+			_, e := c.SetupT3(x, model.T3Request{Action: "authorize", Endpoint: "http://127.0.0.1:3773/mcp"})
+			return e
+		},
+	}
+}
+func lost(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "protection is unconfirmed") && !errors.Is(err, model.ErrStopped) && !errors.Is(err, model.ErrNoInstance)
+}
+
+func TestSingleOwnerReplacement(t *testing.T) {
+	A, B := &owner{t: t, identity: good(idA), op: serve}, &owner{t: t, identity: good(idB), op: serve}
+	cur := atomic.Pointer[owner]{}
+	cur.Store(A)
+	c := guarded(t, func(context.Context) (Conn, error) { return cur.Load().conn(), nil })
+	u, err := c.Subscribe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-u
+	if _, err := c.Snapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cur.Store(B)
+	if err := calls(c)["execute"](context.Background()); !lost(err) {
+		t.Fatal(err)
+	}
+	if _, ok := <-u; ok {
+		t.Fatal("stream open")
+	}
+	for n, f := range calls(c) {
+		if err := f(context.Background()); !lost(err) {
+			t.Fatal(n, err)
+		}
+	}
+	if B.frames.Load() != 0 {
+		t.Fatal("B got frames")
+	}
+	c2 := guarded(t, func(context.Context) (Conn, error) { return B.conn(), nil })
+	if _, err := c2.Subscribe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSingleOwnerFailedBind(t *testing.T) {
+	up := func(e error) bool { return e != nil && e.Error() == errUpgrade.Error() }
+	plain := func(e error) bool {
+		return e != nil && !lost(e) && !up(e) && !errors.Is(e, model.ErrNoInstance) && !errors.Is(e, model.ErrStopped)
+	}
+	raw := func(s string) func(string) []byte {
+		return func(id string) []byte { return []byte(strings.ReplaceAll(s, "ID", id)) }
+	}
+	for name, k := range map[string]struct {
+		identity func(string) []byte
+		dialErr  error
+		ok       func(error) bool
+	}{
+		"none":      {nil, model.ErrNoInstance, func(e error) bool { return errors.Is(e, model.ErrNoInstance) && !lost(e) }},
+		"busy":      {nil, errors.New("Local SnooZap owner is busy"), plain},
+		"eof":       {func(string) []byte { return nil }, nil, plain},
+		"legacy":    {func(id string) []byte { return result(id, nil, &wireError{"unavailable", "x"}) }, nil, up},
+		"version":   {func(id string) []byte { return result(id, nil, &wireError{"version-mismatch", "x"}) }, nil, up},
+		"missing":   {raw(`{"version":1,"id":"ID","result":{}}`), nil, up},
+		"short":     {good("abcd"), nil, up},
+		"upper":     {good(strings.ToUpper(idA)), nil, up},
+		"malformed": {raw(`{`), nil, up},
+		"v2":        {raw(`{"version":2,"id":"ID","result":{"owner_id":"` + idA + `"}}`), nil, up},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := &owner{t: t, identity: k.identity, op: serve}
+			gate, waiting := make(chan struct{}), make(chan struct{})
+			dials := atomic.Int32{}
+			c := guarded(t, func(context.Context) (Conn, error) {
+				dials.Add(1)
+				close(waiting)
+				<-gate
+				if k.dialErr != nil {
+					return nil, k.dialErr
+				}
+				return o.conn(), nil
+			})
+			res := make(chan error, 16)
+			go func() { _, e := c.Subscribe(context.Background()); res <- e }()
+			<-waiting
+			n := 1
+			for _, f := range calls(c) {
+				n++
+				go func() { res <- f(context.Background()) }()
+			}
+			time.Sleep(20 * time.Millisecond)
+			close(gate)
+			for range n {
+				if e := <-res; !k.ok(e) {
+					t.Fatal(e)
+				}
+			}
+			for n, f := range calls(c) {
+				if e := f(context.Background()); !k.ok(e) {
+					t.Fatal(n, e)
+				}
+			}
+			if o.frames.Load() != 0 || dials.Load() != 1 {
+				t.Fatal("frames", o.frames.Load(), "dials", dials.Load())
+			}
+		})
+	}
+}
+
+func TestSingleOwnerWaitBounds(t *testing.T) {
+	c := guarded(t, func(context.Context) (Conn, error) { t.Error("dialed"); return nil, model.ErrNoInstance })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	for n, f := range calls(c) {
+		if n != "subscribe" {
+			if e := f(ctx); !errors.Is(e, context.DeadlineExceeded) {
+				t.Fatal(n, e)
+			}
+		}
+	}
+	start := time.Now()
+	if _, e := c.Snapshot(context.Background()); e == nil || lost(e) || errors.Is(e, model.ErrNoInstance) || time.Since(start) < ioTimeout-time.Second {
+		t.Fatal(e)
+	}
+	done := make(chan error, 1)
+	go func() { _, e := c.Snapshot(context.Background()); done <- e }()
+	time.Sleep(10 * time.Millisecond)
+	c.Close(context.Background())
+	if e := <-done; !errors.Is(e, model.ErrStopped) {
+		t.Fatal(e)
+	}
+}
+
+func TestSingleOwnerSubscribeFailsAfterIdentity(t *testing.T) {
+	for name, op := range map[string]func(net.Conn, request){
+		"eof":     func(c net.Conn, r request) {},
+		"invalid": func(c net.Conn, r request) { _ = writeFrame(c, result(r.ID, model.Snapshot{}, nil)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := &owner{t: t, identity: good(idA)}
+			release := make(chan struct{})
+			o.op = func(c net.Conn, r request) {
+				if r.Operation == "subscribe" {
+					<-release
+					op(c, r)
+					return
+				}
+				serve(c, r)
+			}
+			c := guarded(t, func(context.Context) (Conn, error) { return o.conn(), nil })
+			sub := make(chan error, 1)
+			go func() { _, e := c.Subscribe(context.Background()); sub <- e }()
+			for !func() bool { c.guard.mu.Lock(); defer c.guard.mu.Unlock(); return c.guard.binding }() {
+				time.Sleep(time.Millisecond)
+			}
+			if _, e := c.Snapshot(context.Background()); e != nil { // released before the first snapshot
+				t.Fatal(e)
+			}
+			close(release)
+			if e := <-sub; e == nil || lost(e) {
+				t.Fatal(e)
+			}
+			if _, e := c.Snapshot(context.Background()); e != nil {
+				t.Fatal("bound client must stay usable", e)
+			}
+		})
+	}
+}
+
+func TestSingleOwnerStopCancelLost(t *testing.T) {
+	// Real server: stop closes the stream before or after the stop reply.
+	e := testEngine(t)
+	c := guarded(t, testDial(t, e))
+	u, err := c.Subscribe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Execute(context.Background(), model.Command{Operation: "stop"}); err != nil {
+		t.Fatal("stop", err)
+	}
+	for range u {
+	}
+	if _, err := c.Snapshot(context.Background()); !errors.Is(err, model.ErrStopped) {
+		t.Fatal(err)
+	}
+	// Cancel during preflight on a bound client: no loss.
+	block := atomic.Bool{}
+	A := &owner{t: t, op: serve}
+	hold := make(chan struct{})
+	defer close(hold)
+	A.identity = func(id string) []byte {
+		if block.Load() {
+			<-hold
+		}
+		return good(idA)(id)
+	}
+	c = guarded(t, func(context.Context) (Conn, error) { return A.conn(), nil })
+	if _, err = c.Subscribe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	block.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.Snapshot(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	block.Store(false)
+	if _, err := c.Snapshot(context.Background()); err != nil {
+		t.Fatal("cancel recorded loss", err)
+	}
+	// Pending result classified after loss.
+	pend := make(chan struct{})
+	started := make(chan struct{})
+	A.op = func(cn net.Conn, r request) { close(started); <-pend; serve(cn, r) }
+	res := make(chan error, 1)
+	go func() { res <- calls(c)["execute"](context.Background()) }()
+	<-started
+	c.guard.settle("", errOwnerLost)
+	close(pend)
+	if err := <-res; !lost(err) {
+		t.Fatal(err)
+	}
+}
+
+func TestSingleOwnerEnable(t *testing.T) {
+	if EnableSingleOwner(nil) == nil || EnableSingleOwner((*Client)(nil)) == nil {
+		t.Fatal("nil")
+	}
+	c := NewClient(func(context.Context) (Conn, error) { return nil, model.ErrNoInstance })
+	_, _ = c.Snapshot(context.Background())
+	if EnableSingleOwner(c) == nil || c.ctx.Err() == nil {
+		t.Fatal("used client accepted")
+	}
+	e := testEngine(t)
+	if EnableSingleOwner(e) == nil {
+		t.Fatal("engine accepted")
+	}
+	if _, err := e.Snapshot(context.Background()); !errors.Is(err, model.ErrStopped) {
+		t.Fatal(err)
+	}
+	one, err := newOwnerID()
+	two, err2 := newOwnerID()
+	if err != nil || err2 != nil || len(one) != 32 || strings.ToLower(one) != one || one == two {
+		t.Fatal("owner IDs", one, two, err, err2)
+	}
+	old := ownerRandom
+	defer func() { ownerRandom = old }()
+	ownerRandom = strings.NewReader("short")
+	if _, err := newOwnerID(); err == nil {
+		t.Fatal("short id")
+	}
+}
+
+// failing fails one step after the identity exchange.
+type failing struct {
+	Conn
+	mode     string
+	writes   int
+	deadline int
+}
+
+func (f *failing) SetWriteDeadline(t time.Time) error {
+	if f.deadline++; f.mode == "deadline" && f.deadline == 2 {
+		return errors.New("x")
+	}
+	return f.Conn.SetWriteDeadline(t)
+}
+func (f *failing) SetReadDeadline(t time.Time) error {
+	if f.mode == "clear" && t.IsZero() {
+		return errors.New("x")
+	}
+	return f.Conn.SetReadDeadline(t)
+}
+func (f *failing) Write(b []byte) (int, error) {
+	f.writes++
+	if f.mode == "write" && f.writes == 3 || f.mode == "partial" && f.writes == 4 {
+		return 0, errors.New("x")
+	}
+	return f.Conn.Write(b)
+}
+
+func TestSingleOwnerSendFailures(t *testing.T) {
+	for _, mode := range []string{"deadline", "write", "partial", "clear"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			o := &owner{t: t, identity: good(idA), op: serve}
+			var inject atomic.Bool
+			c := guarded(t, func(context.Context) (Conn, error) {
+				if inject.Load() {
+					return &failing{Conn: o.conn(), mode: mode}, nil
+				}
+				return o.conn(), nil
+			})
+			inject.Store(true)
+			if _, e := c.Subscribe(context.Background()); e == nil || lost(e) || errors.Is(e, model.ErrNoInstance) {
+				t.Fatal("first subscribe", e)
+			}
+			if mode != "clear" {
+				for n, f := range calls(c) {
+					if e := f(context.Background()); e == nil || lost(e) {
+						t.Fatal(n, e)
+					}
+				}
+			}
+			inject.Store(false)
+			if _, e := c.Snapshot(context.Background()); e != nil {
+				t.Fatal("still bound", e)
+			}
+			c.guard.settle("", errOwnerLost)
+			inject.Store(true)
+			for n, f := range calls(c) {
+				if e := f(context.Background()); !lost(e) {
+					t.Fatal(n, e)
+				}
+			}
+		})
+	}
+}
+
+func TestSingleOwnerCallerEndsFirst(t *testing.T) {
+	for _, phase := range []string{"dial", "identity", "reply"} {
+		for _, end := range []string{"context", "close"} {
+			t.Run(phase+" "+end, func(t *testing.T) {
+				t.Parallel()
+				var inject atomic.Bool
+				reached, hold := make(chan struct{}), make(chan struct{})
+				defer close(hold)
+				block := func(at string) {
+					if at == phase && inject.Load() {
+						close(reached)
+						<-hold
+					}
+				}
+				o := &owner{t: t}
+				o.identity = func(id string) []byte { block("identity"); return good(idA)(id) }
+				o.op = func(c net.Conn, r request) { block("reply"); serve(c, r) }
+				c := guarded(t, func(ctx context.Context) (Conn, error) {
+					if phase == "dial" && inject.Load() {
+						close(reached)
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return o.conn(), nil
+				})
+				subCtx, stopSub := context.WithCancel(context.Background())
+				defer stopSub()
+				u, err := c.Subscribe(subCtx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-u
+				inject.Store(true)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				res := make(chan error, 1)
+				go func() { _, e := c.Snapshot(ctx); res <- e }()
+				<-reached
+				inject.Store(false)
+				if end == "close" {
+					c.Close(context.Background())
+					if phase == "dial" {
+						cancel() // the dialer itself ends only with the caller's context
+					}
+				} else {
+					cancel()
+				}
+				e := <-res
+				want := context.Canceled
+				if end == "close" {
+					want = model.ErrStopped
+				}
+				if e == nil || lost(e) || phase != "reply" && !errors.Is(e, want) {
+					t.Fatal(e)
+				}
+				if end == "context" {
+					if _, e := c.Snapshot(context.Background()); e != nil {
+						t.Fatal("not usable", e)
+					}
+					stopSub()
+					if _, ok := <-u; ok {
+						t.Fatal("stream open")
+					}
+					if _, e := c.Snapshot(context.Background()); e != nil {
+						t.Fatal("cancelled subscription recorded loss", e)
+					}
+				} else if _, e := c.Snapshot(context.Background()); !errors.Is(e, model.ErrStopped) {
+					t.Fatal(e)
+				}
+			})
+		}
+	}
+}
+
+func TestSingleOwnerIdentityContract(t *testing.T) {
+	s := &applicationService{Service: testEngine(t)}
+	conn := rawConn(t, s)
+	var id ownerIdentity
+	r := exchange(t, conn, `{"version":1,"id":"1","operation":"owner-identity"}`)
+	if r.Error != nil || json.Unmarshal(r.Result, &id) != nil || id.OwnerID != idA {
+		t.Fatal(r)
+	}
+	if r = exchange(t, conn, `{"version":1,"id":"2","operation":"owner-identity","args":{}}`); r.Error != nil {
+		t.Fatal(r)
+	}
+	if r = exchange(t, conn, `{"version":1,"id":"3","operation":"owner-identity","args":{"x":1}}`); r.Error == nil || r.Error.Code != "invalid-input" {
+		t.Fatal(r)
+	}
+	if s.calls.Load() != 0 {
+		t.Fatal("identity reached the service")
+	}
+	if r = exchange(t, conn, `{"version":1,"id":"4","operation":"status"}`); r.Error != nil {
+		t.Fatal("connection unusable after identity", r)
+	}
+}
+
+func TestSingleOwnerBoundIdentityFailuresAreLoss(t *testing.T) {
+	for name, identity := range map[string]func(string) []byte{
+		"eof":    func(string) []byte { return nil },
+		"legacy": func(id string) []byte { return result(id, nil, &wireError{"unavailable", "x"}) },
+		"short":  good("abcd"),
+		"other":  good(idB),
+	} {
+		t.Run(name, func(t *testing.T) {
+			A, X := &owner{t: t, identity: good(idA), op: serve}, &owner{t: t, identity: identity, op: serve}
+			cur := atomic.Pointer[owner]{}
+			cur.Store(A)
+			dials := atomic.Int32{}
+			c := guarded(t, func(context.Context) (Conn, error) { dials.Add(1); return cur.Load().conn(), nil })
+			u, err := c.Subscribe(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-u
+			cur.Store(X)
+			_, first := c.Snapshot(context.Background())
+			if !lost(first) || strings.Contains(first.Error(), "upgrade") != (name == "legacy" || name == "short") {
+				t.Fatal(first)
+			}
+			if _, ok := <-u; ok {
+				t.Fatal("stream open after loss")
+			}
+			n := dials.Load()
+			for name, f := range calls(c) {
+				if e := f(context.Background()); e == nil || e.Error() != first.Error() {
+					t.Fatal(name, e)
+				}
+			}
+			if dials.Load() != n || X.frames.Load() != 0 {
+				t.Fatal("dialed or sent after loss", dials.Load()-n, X.frames.Load())
+			}
+		})
+	}
+}
+
+func TestSingleOwnerFirstSubscribeCallerEnds(t *testing.T) {
+	for _, phase := range []string{"dial", "identity"} {
+		t.Run(phase, func(t *testing.T) {
+			reached, hold := make(chan struct{}), make(chan struct{})
+			defer close(hold)
+			o := &owner{t: t, op: serve, identity: func(id string) []byte { close(reached); <-hold; return nil }}
+			c := guarded(t, func(ctx context.Context) (Conn, error) {
+				if phase == "dial" {
+					close(reached)
+					<-ctx.Done()
+					return nil, errors.New("dial interrupted")
+				}
+				return o.conn(), nil
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			res := make(chan error, 2)
+			go func() { _, e := c.Subscribe(ctx); res <- e }()
+			<-reached
+			go func() { _, e := c.Snapshot(context.Background()); res <- e }()
+			time.Sleep(10 * time.Millisecond)
+			cancel()
+			for range 2 {
+				if e := <-res; !errors.Is(e, context.Canceled) {
+					t.Fatal(e)
+				}
+			}
+			for n, f := range calls(c) {
+				if e := f(context.Background()); !errors.Is(e, context.Canceled) {
+					t.Fatal(n, e)
+				}
+			}
+			if o.frames.Load() != 0 {
+				t.Fatal("operation sent")
+			}
+		})
+	}
+}
+
+// Ending the call closes the pipe asynchronously, so a fast ID reply can win.
+// The operation must still not be sent, and the first Subscribe must not bind.
+func TestSingleOwnerCancelledDuringCheckSendsNothing(t *testing.T) {
+	for _, at := range []string{"dial", "identity"} {
+		for _, first := range []bool{true, false} {
+			for _, end := range []string{"context", "close"} {
+				t.Run(fmt.Sprintf("%s first=%v %s", at, first, end), func(t *testing.T) {
+					t.Parallel()
+					for range 200 {
+						var arm atomic.Pointer[func()]
+						hit := func(p string) {
+							if f := arm.Load(); f != nil && p == at {
+								(*f)()
+							}
+						}
+						o := &owner{t: t, op: serve}
+						o.identity = func(id string) []byte { hit("identity"); return good(idA)(id) }
+						c := NewClient(func(context.Context) (Conn, error) { hit("dial"); return o.conn(), nil })
+						if err := EnableSingleOwner(c); err != nil {
+							t.Fatal(err)
+						}
+						subCtx, stopSub := context.WithCancel(context.Background())
+						if !first {
+							if _, err := c.Subscribe(subCtx); err != nil {
+								t.Fatal(err)
+							}
+						}
+						before := o.frames.Load()
+						ctx, cancel := context.WithCancel(context.Background())
+						var ender func() = cancel
+						if end == "close" {
+							ender = func() { c.Close(context.Background()) }
+						}
+						arm.Store(&ender)
+						var err error
+						if first {
+							_, err = c.Subscribe(ctx)
+						} else {
+							_, err = c.Execute(ctx, model.Command{Operation: "mode", Mode: model.Awake})
+						}
+						want := context.Canceled
+						if end == "close" {
+							want = model.ErrStopped
+						}
+						if !errors.Is(err, want) || lost(err) {
+							t.Fatal("got", err, "want", want)
+						}
+						if n := o.frames.Load(); n != before {
+							t.Fatal("operation sent after the end:", n-before)
+						}
+						arm.Store(nil)
+						_, next := c.Snapshot(context.Background())
+						switch {
+						case end == "close":
+							if !errors.Is(next, model.ErrStopped) {
+								t.Fatal("after Close", next)
+							}
+						case first:
+							if !errors.Is(next, context.Canceled) {
+								t.Fatal("first Subscribe result is not final", next)
+							}
+						case next != nil:
+							t.Fatal("bound client not usable", next)
+						}
+						cancel()
+						stopSub()
+						c.Close(context.Background())
+					}
+				})
+			}
+		}
+	}
+}
+
+// A connection deadline copied from the caller can end the I/O just before the
+// caller's context reports it. That is the caller's end, not owner loss.
+func TestSingleOwnerDeadlineBeforeContextIsNotLoss(t *testing.T) {
+	o := &owner{t: t, identity: good(idA), op: serve}
+	var early atomic.Bool
+	c := guarded(t, func(context.Context) (Conn, error) {
+		if early.Load() {
+			return nil, context.DeadlineExceeded
+		}
+		return o.conn(), nil
+	})
+	if _, e := c.Subscribe(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	early.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, e := c.Snapshot(ctx); !errors.Is(e, context.DeadlineExceeded) {
+		t.Fatal(e)
+	}
+	early.Store(false)
+	if _, e := c.Snapshot(context.Background()); e != nil {
+		t.Fatal("recorded loss", e)
+	}
+	early.Store(true)
+	if _, e := c.Snapshot(context.Background()); !lost(e) {
+		t.Fatal("a dial timeout without a caller deadline must be loss", e)
+	}
+}
+
+func TestSingleOwnerStopSucceedsInBothOrders(t *testing.T) {
+	for _, order := range []string{"stream first", "reply first"} {
+		t.Run(order, func(t *testing.T) {
+			endStream, replied := make(chan struct{}), make(chan struct{})
+			o := &owner{t: t, identity: good(idA)}
+			var c *Client
+			o.op = func(n net.Conn, r request) {
+				_ = writeFrame(n, result(r.ID, snap, nil))
+				if r.Operation == "subscribe" {
+					<-endStream
+				}
+			}
+			stopping := &owner{t: t, identity: good(idA)}
+			stopping.op = func(n net.Conn, r request) {
+				if order == "stream first" {
+					close(endStream)
+					<-c.guard.ended.Done() // the loss is recorded while stop is pending
+				}
+				_ = writeFrame(n, result(r.ID, snap, nil))
+				close(replied)
+			}
+			cur := atomic.Pointer[owner]{}
+			cur.Store(o)
+			c = guarded(t, func(context.Context) (Conn, error) { return cur.Load().conn(), nil })
+			u, err := c.Subscribe(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-u
+			cur.Store(stopping)
+			if _, e := c.Execute(context.Background(), model.Command{Operation: "stop"}); e != nil {
+				t.Fatal("confirmed stop failed", e)
+			}
+			<-replied
+			if order == "reply first" {
+				close(endStream)
+			}
+			for range u {
+			}
+			for n, f := range calls(c) {
+				if e := f(context.Background()); !errors.Is(e, model.ErrStopped) {
+					t.Fatal(n, e)
+				}
+			}
+		})
+	}
+}
+
+func TestSingleOwnerReplyFailuresKeepBinding(t *testing.T) {
+	for _, kind := range []string{"eof", "timeout"} {
+		t.Run(kind, func(t *testing.T) {
+			o := &owner{t: t, identity: good(idA), op: serve}
+			c := guarded(t, func(context.Context) (Conn, error) { return o.conn(), nil })
+			if _, e := c.Subscribe(context.Background()); e != nil {
+				t.Fatal(e)
+			}
+			before := o.frames.Load()
+			hold := make(chan struct{})
+			defer close(hold)
+			bad := &owner{t: t, identity: good(idA), op: func(net.Conn, request) {
+				if kind == "timeout" {
+					<-hold
+				}
+			}}
+			good := c.dial
+			c.dial = func(context.Context) (Conn, error) { return bad.conn(), nil }
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			if _, e := c.Execute(ctx, model.Command{Operation: "mode", Mode: model.Awake}); e == nil || lost(e) {
+				t.Fatal(e)
+			}
+			if bad.frames.Load() != 1 || o.frames.Load() != before {
+				t.Fatal("operation was sent again")
+			}
+			c.dial = good
+			if _, e := c.Snapshot(context.Background()); e != nil {
+				t.Fatal("binding lost", e)
+			}
+		})
+	}
+}
+
+func TestNativeSingleOwnerRefusesReplacement(t *testing.T) {
+	if runtime.GOOS != "windows" || os.Getenv("SNOOZAP_NATIVE_ACCEPTANCE") != "1" {
+		t.Skip("requires native Windows acceptance with no existing product owner")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	identity := func() string {
+		conn, err := Dial(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetReadDeadline(time.Now().Add(ioTimeout)); err != nil {
+			t.Fatal(err)
+		}
+		var v ownerIdentity
+		if r := exchange(t, conn, `{"version":1,"id":"1","operation":"owner-identity"}`); r.Error != nil || json.Unmarshal(r.Result, &v) != nil {
+			t.Fatal(r)
+		}
+		return v.OwnerID
+	}
+	a := testEngine(t)
+	serverA, err := Listen(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close(context.Background()); serverA.Close() })
+	first := identity()
+	if len(first) != 32 || identity() != first {
+		t.Fatal("one listener returned different IDs")
+	}
+	c := guarded(t, Dial)
+	updates, err := c.Subscribe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-updates
+	a.Close(context.Background())
+	if err := serverA.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old := ownerRandom
+	ownerRandom = strings.NewReader("")
+	failed, err := Listen(ctx, testEngine(t))
+	ownerRandom = old
+	if err == nil {
+		failed.Close()
+		t.Fatal("listened without an ID")
+	}
+	if conn, err := Dial(ctx); !errors.Is(err, model.ErrNoInstance) {
+		if err == nil {
+			conn.Close()
+		}
+		t.Fatal("failed listener left a pipe", err)
+	}
+	b := testEngine(t)
+	serverB, err := Listen(ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close(context.Background()); serverB.Close() })
+	if identity() == first {
+		t.Fatal("a new listener reused the ID")
+	}
+	if _, err := c.Execute(ctx, model.Command{Operation: "mode", Mode: model.Awake}); !lost(err) {
+		t.Fatal(err)
+	}
+	if s, err := b.Snapshot(ctx); err != nil || s.Mode != model.Auto {
+		t.Fatal("replacement owner changed", s.Mode, err)
+	}
+	if _, err := guarded(t, Dial).Subscribe(ctx); err != nil {
+		t.Fatal("fresh client cannot attach", err)
 	}
 }

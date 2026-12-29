@@ -4,14 +4,17 @@ package ipc
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -28,7 +31,30 @@ const (
 	// envelope adds one container before those arguments reach the parser.
 	maxDecodeDepth = 129
 	ioTimeout      = 5 * time.Second
+	identityOp     = "owner-identity"
 )
+
+// ownerRandom supplies listener IDs. Tests replace it to fail.
+var ownerRandom io.Reader = rand.Reader
+
+var (
+	errUpgrade     = errors.New("Incompatible local protocol; upgrade SnooZap clients and owner together")
+	errOwnerLost   = errors.New("Owner connection lost; protection is unconfirmed")
+	errLostUpgrade = errors.New("Incompatible local protocol; upgrade SnooZap clients and owner together; protection is unconfirmed")
+)
+
+type ownerIdentity struct {
+	OwnerID string `json:"owner_id"`
+}
+
+// newOwnerID identifies one listener lifetime. It grants no authority.
+func newOwnerID() (string, error) {
+	var id [16]byte
+	if _, err := io.ReadFull(ownerRandom, id[:]); err != nil {
+		return "", errors.New("Cannot create the local owner identity")
+	}
+	return hex.EncodeToString(id[:]), nil
+}
 
 type Conn interface {
 	io.ReadWriteCloser
@@ -302,7 +328,7 @@ func execute(ctx context.Context, s model.Service, r request) (any, *wireError) 
 
 // ServeConn never owns the engine lifetime. Disconnecting a caller only closes
 // this connection. All deadlines cover an entire frame, not each partial read.
-func ServeConn(ctx context.Context, conn Conn, s model.Service) {
+func ServeConn(ctx context.Context, conn Conn, s model.Service, ownerID string) {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -335,6 +361,12 @@ func ServeConn(ctx context.Context, conn Conn, s model.Service) {
 			} else {
 				serveSubscription(ctx, conn, s, r.ID)
 				return
+			}
+		} else if r.Operation == identityOp {
+			if len(r.Args) > 0 && !bytes.Equal(r.Args, []byte("{}")) {
+				reply = result(r.ID, nil, &wireError{"invalid-input", "Owner identity takes no arguments"})
+			} else {
+				reply = result(r.ID, ownerIdentity{ownerID}, nil)
 			}
 		} else {
 			mutation := r.Operation == "mode" || r.Operation == "monitor" || r.Operation == "config" || r.Operation == "history-clear" || r.Operation == "stop" || r.Operation == "t3-setup"
@@ -404,6 +436,156 @@ type Client struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	sequence atomic.Uint64
+	used     atomic.Bool
+	guard    *ownerGuard // nil for ordinary clients
+}
+
+// ownerGuard keeps one Client on the listener lifetime that its first
+// Subscribe verified. ready closes when binding ends, with or without success.
+type ownerGuard struct {
+	mu      sync.Mutex
+	binding bool
+	ready   chan struct{}
+	owner   string
+	err     error // final: failed bind, owner loss or confirmed stop
+	ended   context.Context
+	end     context.CancelFunc
+}
+
+// EnableSingleOwner accepts only a fresh Client. It closes any other Service.
+func EnableSingleOwner(service model.Service) error {
+	c, ok := service.(*Client)
+	if service == nil || ok && c == nil {
+		return errors.New("Owner check needs a local owner client")
+	}
+	if !ok || !c.used.CompareAndSwap(false, true) {
+		_ = service.Close(context.Background())
+		return errors.New("Owner check needs an unused local owner client")
+	}
+	g := &ownerGuard{ready: make(chan struct{})}
+	g.ended, g.end = context.WithCancel(c.ctx)
+	c.guard = g
+	return nil
+}
+
+// settle ends binding if it is still open, records the first final error and
+// returns it. A confirmed stop replaces an earlier loss.
+func (g *ownerGuard) settle(owner string, err error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-g.ready:
+	default:
+		g.owner = owner
+		defer close(g.ready)
+	}
+	if err != nil && (g.err == nil || err == model.ErrStopped) {
+		g.err = err
+		g.end()
+	}
+	return g.err
+}
+
+// outcome replaces a result that is classified after a final error.
+func (c *Client) outcome(err error) error {
+	if c.guard != nil {
+		if final := c.guard.settle("", nil); final != nil {
+			return final
+		}
+	}
+	return err
+}
+
+// await reports whether this call performs the bind. Every other call waits
+// for it, limited by its own context, Close and ioTimeout.
+func (c *Client) await(ctx context.Context, operation string) (bool, error) {
+	g := c.guard
+	if operation == "subscribe" {
+		g.mu.Lock()
+		first := !g.binding
+		g.binding = true
+		g.mu.Unlock()
+		if first {
+			return true, nil
+		}
+	}
+	timer := time.NewTimer(ioTimeout)
+	defer timer.Stop()
+	select {
+	case <-g.ready:
+		return false, c.outcome(nil)
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-c.ctx.Done():
+		return false, model.ErrStopped
+	case <-timer.C:
+		return false, errors.New("Owner connection is not ready; inspect current status before retrying")
+	}
+}
+
+// refuse classifies a failure before the operation frame is sent.
+func (c *Client) refuse(ctx context.Context, binds bool, err error) error {
+	if c.guard == nil {
+		return err
+	}
+	ended := c.callerEnded(ctx)
+	if _, limited := ctx.Deadline(); limited && ended == nil && errors.Is(err, context.DeadlineExceeded) {
+		ended = context.DeadlineExceeded // the caller's deadline, seen first by the dialer
+	}
+	if ended != nil && !binds {
+		return ended
+	}
+	if ended != nil {
+		err = ended
+	} else if !binds && err == errUpgrade {
+		err = errLostUpgrade
+	} else if !binds {
+		err = errOwnerLost
+	}
+	return c.guard.settle("", err)
+}
+
+func (c *Client) callerEnded(ctx context.Context) error {
+	if c.ctx.Err() != nil {
+		return model.ErrStopped
+	}
+	return ctx.Err()
+}
+
+// verify checks the owner on the pipe that will carry the operation.
+func (c *Client) verify(ctx context.Context, conn Conn, binds bool) error {
+	id := strconv.FormatUint(c.sequence.Add(1), 10)
+	data, _ := json.Marshal(request{Version: Version, ID: id, Operation: identityOp})
+	deadline := time.Now().Add(ioTimeout)
+	err := errors.Join(conn.SetWriteDeadline(deadline), conn.SetReadDeadline(deadline))
+	if err == nil {
+		err = writeFrame(conn, data)
+	}
+	if err == nil {
+		data, err = readFrame(conn)
+	}
+	if err != nil {
+		return errors.New("Cannot verify the local SnooZap owner")
+	}
+	var v ownerIdentity
+	if parseResponse(data, id, &v) != nil {
+		return errUpgrade
+	}
+	if raw, err := hex.DecodeString(v.OwnerID); err != nil || len(raw) != 16 || hex.EncodeToString(raw) != v.OwnerID {
+		return errUpgrade
+	}
+	// Cancellation closes the pipe asynchronously, so a fast reply can win.
+	// Check again before binding or sending the operation.
+	if err := c.callerEnded(ctx); err != nil {
+		return err
+	}
+	if binds {
+		return c.guard.settle(v.OwnerID, nil)
+	}
+	if v.OwnerID != c.guard.owner {
+		return errOwnerLost
+	}
+	return c.outcome(nil)
 }
 
 func NewClient(dial Dialer) *Client {
@@ -418,13 +600,27 @@ func (c *Client) open(ctx context.Context, operation string, args any) (Conn, st
 	if c.ctx.Err() != nil {
 		return nil, "", nil, model.ErrStopped
 	}
+	c.used.Store(true)
+	binds := false
+	if c.guard != nil {
+		var err error
+		if binds, err = c.await(ctx, operation); err != nil {
+			return nil, "", nil, err
+		}
+	}
 	conn, err := c.dial(ctx)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, c.refuse(ctx, binds, err)
 	}
 	stopOwner := context.AfterFunc(c.ctx, func() { _ = conn.Close() })
 	stopCall := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	cleanup := func() { stopCall(); stopOwner(); _ = conn.Close() }
+	if c.guard != nil {
+		if err := c.verify(ctx, conn, binds); err != nil {
+			cleanup()
+			return nil, "", nil, c.refuse(ctx, binds, err)
+		}
+	}
 	id := strconv.FormatUint(c.sequence.Add(1), 10)
 	r := request{Version: Version, ID: id, Operation: operation}
 	if args != nil {
@@ -449,7 +645,7 @@ func (c *Client) open(ctx context.Context, operation string, args any) (Conn, st
 	}
 	if err != nil {
 		cleanup()
-		return nil, "", nil, errors.New("Local request failed; inspect current status before retrying")
+		return nil, "", nil, c.outcome(errors.New("Local request failed; inspect current status before retrying"))
 	}
 	return conn, id, cleanup, nil
 }
@@ -458,6 +654,9 @@ func readResponse(conn Conn, id string, into any) error {
 	if err != nil {
 		return errors.New("Local result unavailable; inspect current status before retrying")
 	}
+	return parseResponse(data, id, into)
+}
+func parseResponse(data []byte, id string, into any) error {
 	var r response
 	// Response readers permit additional version-1 fields.
 	if !utf8.Valid(data) || json.Unmarshal(data, &r) != nil || r.Version != Version || r.ID != id || (r.Error == nil) == (len(r.Result) == 0) {
@@ -486,7 +685,12 @@ func (c *Client) call(ctx context.Context, operation string, args, into any) err
 		return err
 	}
 	defer cleanup()
-	return readResponse(conn, id, into)
+	err = readResponse(conn, id, into)
+	if operation == "stop" && err == nil && c.guard != nil {
+		c.guard.settle("", model.ErrStopped)
+		return nil
+	}
+	return c.outcome(err)
 }
 func (c *Client) Snapshot(ctx context.Context) (model.Snapshot, error) {
 	var s model.Snapshot
@@ -570,17 +774,21 @@ func (c *Client) Subscribe(ctx context.Context) (<-chan model.Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.guard != nil {
+		stop, closeAll := context.AfterFunc(c.guard.ended, func() { _ = conn.Close() }), cleanup
+		cleanup = func() { stop(); closeAll() }
+	}
 	var first model.Snapshot
 	if err = readResponse(conn, id, &first); err != nil || !validSnapshot(first) {
 		cleanup()
 		if err == nil {
 			err = errors.New("Invalid owner snapshot")
 		}
-		return nil, err
+		return nil, c.outcome(err)
 	}
 	if err = conn.SetReadDeadline(time.Time{}); err != nil {
 		cleanup()
-		return nil, err
+		return nil, c.outcome(err)
 	}
 	updates := make(chan model.Snapshot, 1)
 	updates <- first
@@ -590,6 +798,9 @@ func (c *Client) Subscribe(ctx context.Context) (<-chan model.Snapshot, error) {
 		for {
 			var s model.Snapshot
 			if readResponse(conn, id, &s) != nil || !validSnapshot(s) {
+				if c.guard != nil && ctx.Err() == nil && c.ctx.Err() == nil {
+					c.guard.settle("", errOwnerLost)
+				}
 				return
 			}
 			select {

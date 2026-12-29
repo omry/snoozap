@@ -139,6 +139,10 @@ func listenWindows(ctx context.Context, service model.Service) (io.Closer, error
 	if err != nil {
 		return nil, err
 	}
+	ownerID, err := newOwnerID()
+	if err != nil {
+		return nil, err
+	}
 	first, err := newPipe(name, sid, true)
 	if err != nil {
 		return nil, err
@@ -197,7 +201,11 @@ func listenWindows(ctx context.Context, service model.Service) (io.Closer, error
 				return
 			}
 			s.workers.Add(1)
-			go func() { defer s.workers.Done(); defer func() { <-slots }(); ServeConn(workerCtx, file, service) }()
+			go func() {
+				defer s.workers.Done()
+				defer func() { <-slots }()
+				ServeConn(workerCtx, file, service, ownerID)
+			}()
 		}
 	}()
 	return s, nil
