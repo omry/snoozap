@@ -1,6 +1,7 @@
 # SnooZap design overview
 
-Status: current requirements, architecture and detailed-plan reviews are clean.
+Status: current requirements, architecture and detailed-plan reviews are clean,
+including the three-part 9.1 split.
 The architecture and selected UX are owner-approved, including the amended
 WSL process-check policy: skip an observed stopped distribution, accept the
 rare restart race, and never automatically shut it down. See
@@ -10,7 +11,7 @@ historical evidence; current helper-owned proofs bind the reviewed bytes.
 The owner approved implementation and checkpoint commits under the retained
 campaign. Remote reviews and PR-stack publication remain selected. The Windows
 console, probes, desktop setup and startup slices through 8.3 are complete in
-the campaign. The reviewed TUI split into 9.1 and 9.2 is now admitted. Merges and
+the campaign. The TUI is split into 9.1.1, 9.1.2, 9.1.3 and 9.2. Merges and
 release publication are not authorized.
 
 Keep the local computer awake for selected work, with immediate manual controls
@@ -28,11 +29,12 @@ uses [one ordered slice inventory](slices.json). Shared engine and full Windows
 work precede Mac investigation/port/closed-lid verification, then Linux. Estimates
 count final incremental nonblank physical production/test lines, not edit churn.
 
-Next step: prepare the current pre-work assessment and growth enrollment for
-9.1, then implement attached and foreground TUI status, controls and lifecycle.
-9.2 follows with bounded configuration editing over the same service and exact
-revision precondition. The ordinary replan succeeded after the installed AWD
-fix preserved completed recovery history; no TUI product code is written yet.
+Next step: deliver 9.1.1, which stops an attached terminal session from sending
+commands to a replacement owner. 9.1.2 then adds the basic terminal screen and
+9.1.3 adds its controls, timer entry, Probes and History. 9.2 follows with bounded
+configuration editing. A saved draft of the TUI code is reused where it fits; no
+TUI code is delivered yet. The same owner check for the desktop app is separate
+work after 9.1 and must be complete before the Windows release.
 
 Windows delivery is in progress. Full-project readiness remains partial because the Mac closed-lid mechanism is owner-deferred.
 Complete native Windows/WSL acceptance before real-Mac investigation. Obtain the
@@ -66,7 +68,10 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ✅ Done | `snoozap/8.2.2.1` | Recover complete local T3 setup and retry temporary-secret cleanup | 452–600 | 650–800 |
 | ✅ Done | `snoozap/8.3` | Control current-user Windows startup from Settings | 180–300 | 180–300 |
 | ↪ Replaced | `snoozap/9` | TUI with the same status and manual controls | 600–950 | 500–850 |
-| ⏳ Pending | `snoozap/9.1` | Observed TUI status, controls, history and exact ownership exit | 400–650 | 300–500 |
+| ↪ Replaced | `snoozap/9.1` | Observed TUI status, controls, history and exact ownership exit | 400–650 | 300–500 |
+| ⏳ Pending | `snoozap/9.1.1` | Bind attached IPC operations to one owner lifetime | 180–230 | 460–650 |
+| ⏳ Pending | `snoozap/9.1.2` | Basic terminal screen: live status, refresh and clean exit | 563–600 | 1,265–1,450 |
+| ⏳ Pending | `snoozap/9.1.3` | Terminal controls, timer entry, Probes and History pages | 133–190 | 344–560 |
 | ⏳ Pending | `snoozap/9.2` | Bounded TUI configuration drafts using existing candidate validation | 200–300 | 200–350 |
 | ⏳ Pending | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
 | ⏳ Pending | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
@@ -77,5 +82,5 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ⏳ Pending | `snoozap/16` | Mac app/CLI and physical platform acceptance | 250–500 | 600–1,000 |
 | ⏳ Pending | `snoozap/17` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
 | ⏳ Pending | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
-| | **Project total** | Current slices; replaced parents excluded. | **11,932–19,020** | **13,530–21,670** |
+| | **Project total** | Current slices; replaced parents excluded. | **12,408–19,390** | **15,299–23,830** |
 <!-- awd:slice-table:end -->
