@@ -65,8 +65,8 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ↪ Replaced | `snoozap/8.2.2` | Authorize verified local T3 rules from the desktop | 400–600 | 380–570 |
 | ✅ Done | `snoozap/8.2.2.1` | Recover complete local T3 setup and retry temporary-secret cleanup | 452–600 | 650–800 |
 | ✅ Done | `snoozap/8.3` | Control current-user Windows startup from Settings | 180–300 | 180–300 |
-| ↪ Replaced | `snoozap/9` | TUI with the same status and manual controls | 1,076–1,320 | 2,269–3,010 |
-| ⏳ Pending | `snoozap/9.1` | Observed TUI status, controls, history and exact ownership exit | 876–1,020 | 2,069–2,660 |
+| ↪ Replaced | `snoozap/9` | TUI with the same status and manual controls | 600–950 | 500–850 |
+| ⏳ Pending | `snoozap/9.1` | Observed TUI status, controls, history and exact ownership exit | 400–650 | 300–500 |
 | ⏳ Pending | `snoozap/9.2` | Bounded TUI configuration drafts using existing candidate validation | 200–300 | 200–350 |
 | ⏳ Pending | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
 | ⏳ Pending | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
@@ -77,5 +77,5 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ⏳ Pending | `snoozap/16` | Mac app/CLI and physical platform acceptance | 250–500 | 600–1,000 |
 | ⏳ Pending | `snoozap/17` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
 | ⏳ Pending | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
-| | **Project total** | Current slices; replaced parents excluded. | **12,408–19,390** | **15,299–23,830** |
+| | **Project total** | Current slices; replaced parents excluded. | **11,932–19,020** | **13,530–21,670** |
 <!-- awd:slice-table:end -->
