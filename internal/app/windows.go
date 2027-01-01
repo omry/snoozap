@@ -369,6 +369,19 @@ func (r *runtimeOwner) SetupApplication(ctx context.Context, request model.Appli
 	return value, nil
 }
 
+// wakeSystem adds sending and the History to the native operations.
+type wakeSystem struct {
+	windows.Wake
+	service model.Service
+}
+
+func (wakeSystem) Send(n wake.Network, address string) error { return wake.Send(n, address) }
+func (s wakeSystem) Record(id, result string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = s.service.Execute(ctx, model.Command{Operation: "wake-result", WakeID: id, WakeResult: result})
+}
+
 // Wake is independent of the engine: no result changes sleep prevention.
 func (r *runtimeOwner) Wake(ctx context.Context, request model.WakeRequest) (model.WakeStatus, error) {
 	return r.wake.Wake(ctx, request)
@@ -476,7 +489,7 @@ func Start(ctx context.Context, dir string) (model.Service, error) {
 	setupCtx, setupCancel := context.WithCancel(ctx)
 	runtime := &runtimeOwner{Service: service, owner: owner, lifecycle: lifecycle, setupCtx: setupCtx, setupCancel: setupCancel, processes: processes, t3: t3, dir: dir}
 	name, _ := os.Hostname()
-	runtime.wake = wake.Start(windows.Wake{Dir: dir}, name)
+	runtime.wake = wake.Start(wakeSystem{windows.Wake{Dir: dir}, service}, name)
 	listener, err := ipc.Listen(ctx, runtime)
 	if err != nil {
 		setupCancel()

@@ -128,3 +128,13 @@ func TestClosedCategories(t *testing.T) {
 		}
 	}
 }
+
+func TestWakeResultsAreKeptWithTheirID(t *testing.T) {
+	var s Store
+	for _, result := range []string{"already_reachable", "target_reachable", "unconfirmed", "send_failed", "wrong_network"} {
+		s.Add(Record{Operation: "wake", ProbeID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", Result: result})
+		if r := s.Snapshot().Records; r[len(r)-1].Result != result || r[len(r)-1].ProbeID != "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+			t.Fatal(r)
+		}
+	}
+}

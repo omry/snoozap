@@ -1,9 +1,11 @@
 package wake
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -176,6 +178,10 @@ type lan struct {
 	slow      time.Duration // an announcement takes this long
 	tries     int           // calls of Announce
 	contexts  []context.Context
+	sent      []string
+	sendErr   error
+	sendTime  time.Duration
+	history   []string
 	ended     func()
 	asking    func()
 	announced *Record
@@ -232,6 +238,18 @@ func (l *lan) Ask(ctx context.Context, n Network, name string) ([]string, error)
 	}
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+func (l *lan) Send(n Network, address string) error {
+	time.Sleep(l.sendTime)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sent = append(l.sent, n.ID+" "+address)
+	return l.sendErr
+}
+func (l *lan) Record(id, result string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.history = append(l.history, id+" "+result)
 }
 func (l *lan) Load() ([]byte, error) { return l.saved, l.loadErr }
 func (l *lan) Save(data []byte) error {
@@ -773,6 +791,222 @@ func TestTwoComputersWithOneIDShowTheDifference(t *testing.T) {
 		pass(interval + 3*time.Second)
 		if s := request(t, m, "list"); len(s.Computers) != 1 || s.Computers[0].Name != "CLONE" || s.Computers[0].Address != clone.Address || s.Computers[0].OtherAddress != "" {
 			t.Fatal(s)
+		}
+	})
+}
+
+func TestPacketAndSubnet(t *testing.T) {
+	p := magic([]byte{2, 0, 0x5e, 0x10, 0, 1})
+	if len(p) != 102 || !bytes.Equal(p[:6], bytes.Repeat([]byte{0xff}, 6)) || !bytes.Equal(p[6:], bytes.Repeat([]byte{2, 0, 0x5e, 0x10, 0, 1}, 16)) {
+		t.Fatal(p)
+	}
+	for text, want := range map[string]string{"172.30.0.2/24": "172.30.0.255", "10.1.2.3/20": "10.1.15.255", "10.0.0.1/30": "10.0.0.3", "10.0.0.1/31": "", "10.0.0.1/32": "", "169.254.1.2/16": "", "fe80::1/64": ""} {
+		ip, n, _ := net.ParseCIDR(text)
+		own, broadcast := subnet(&net.IPNet{IP: ip, Mask: n.Mask})
+		if (want == "") != (own == nil) || want != "" && (!own.Equal(ip) || broadcast.String() != want) {
+			t.Error(text, own, broadcast)
+		}
+	}
+	if Send(Network{Interface: 1 << 30, Address: mac}, mac) == nil || Send(home, "ff-ff-ff-ff-ff-ff") == nil {
+		t.Error("sent without an adapter or to a group address")
+	}
+}
+
+var cafe = Network{ID: "cafe", Address: mac}
+
+func (l *lan) use(n Network) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.adapters = []Adapter{{Network: n, Private: true}}
+}
+
+// woken starts a memory that remembers PC-1 and PC-2 on the home network. Wake is
+// also in use on the network of the cafe.
+func woken(t *testing.T) (*lan, *Memory) {
+	t.Helper()
+	l := newLAN(record(1), record(2))
+	l.use(cafe)
+	m := Start(l, "ME")
+	request(t, m, "network-on")
+	l.use(home)
+	request(t, m, "network-on")
+	l.found("PC-1")
+	l.found("PC-2")
+	pass(2 * time.Second)
+	if len(m.state.Computers) != 2 {
+		t.Fatal(m.state.Computers)
+	}
+	return l, m
+}
+func result(t *testing.T, m *Memory) string {
+	t.Helper()
+	w := request(t, m, "list").Computers[0].Wake
+	if w == nil {
+		return ""
+	}
+	return w.Result
+}
+
+func TestWakeResults(t *testing.T) {
+	for _, test := range []struct {
+		name, want, after string
+		kept              bool
+		act               func(*lan, *Memory, *testing.T)
+	}{
+		{name: "awake", want: model.WakeAlready},
+		{name: "answers later", want: model.WakeReachable, after: model.WakeSent, kept: true, act: func(l *lan, _ *Memory, _ *testing.T) { r := record(1); pass(20 * time.Second); l.answer("PC-1", &r) }},
+		{name: "silent", want: model.WakeUnconfirmed, after: model.WakeSent, act: func(*lan, *Memory, *testing.T) {}},
+		{name: "answers under a new name", want: model.WakeReachable, after: model.WakeSent, kept: true, act: func(l *lan, _ *Memory, _ *testing.T) {
+			r := record(1)
+			r.Name = "RENAMED"
+			pass(15 * time.Second)
+			l.answer(r.Name, &r)
+			l.found(r.Name)
+		}},
+		{name: "another computer with this name", want: model.WakeUnconfirmed, after: model.WakeSent, act: func(l *lan, _ *Memory, _ *testing.T) { r := record(3); r.Name = "PC-1"; l.answer("PC-1", &r) }},
+		{name: "another computer with this address", want: model.WakeUnconfirmed, after: model.WakeSent, act: func(l *lan, _ *Memory, _ *testing.T) { r := record(1); r.ID = id(3); l.answer("PC-1", &r) }},
+		{name: "another address", want: model.WakeUnconfirmed, after: model.WakeSent, act: func(l *lan, _ *Memory, _ *testing.T) {
+			r := record(1)
+			r.Address = "02-00-5e-10-00-ff"
+			l.answer("PC-1", &r)
+		}},
+		{name: "switched off", want: model.WakeWrongNetwork, after: model.WakeSent, act: func(_ *lan, m *Memory, t *testing.T) { request(t, m, "network-off") }},
+		{name: "other network", want: model.WakeWrongNetwork, after: model.WakeSent, act: func(l *lan, _ *Memory, _ *testing.T) {
+			l.use(cafe)
+			l.changed(false)
+		}},
+		{name: "network renamed", want: model.WakeReachable, after: model.WakeSent, kept: true, act: func(l *lan, _ *Memory, _ *testing.T) {
+			renamed, r := home, record(1)
+			renamed.Name = "New name"
+			l.use(renamed)
+			l.changed(false)
+			pass(10 * time.Second)
+			l.answer("PC-1", &r)
+		}},
+		{name: "this computer resumed", want: model.WakeReachable, after: model.WakeSent, kept: true, act: func(l *lan, _ *Memory, _ *testing.T) { l.changed(true); r := record(1); l.answer("PC-1", &r) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l, m := woken(t)
+				defer m.Close()
+				if test.act != nil {
+					l.answer("PC-1", nil)
+				}
+				s := request(t, m, "send", id(1))
+				synctest.Wait()
+				if s.Failure != "" || len(l.sent) != 1 || l.sent[0] != "home "+record(1).Address {
+					t.Fatal(s, l.sent)
+				}
+				if test.act != nil {
+					if got := result(t, m); got != test.after {
+						t.Fatal(got)
+					}
+					test.act(l, m, t)
+				}
+				pass(70 * time.Second)
+				s = request(t, m, "list")
+				if got := s.Computers[0]; got.Wake.Result != test.want || got.Kept != test.kept || s.Computers[1].Wake != nil {
+					t.Fatal(got.Wake, got.Kept)
+				}
+				if len(l.sent) != 1 || !slices.Equal(l.history, []string{id(1) + " " + test.want}) {
+					t.Fatal(l.sent, l.history)
+				}
+			})
+		})
+	}
+}
+
+func TestWakeRefusalsAndFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, m := woken(t)
+		if s := request(t, m, "send", id(9)); s.Failure == "" {
+			t.Fatal(s)
+		}
+		l.answer("PC-1", nil)
+		request(t, m, "send", id(1))
+		if s := request(t, m, "send", id(1)); !strings.Contains(s.Failure, "requested less than five seconds ago") || strings.Contains(s.Failure, "woken") || len(l.sent) != 1 {
+			t.Fatal(s, l.sent)
+		}
+		if s := request(t, m, "send", id(2)); s.Failure != "" || len(l.sent) != 2 {
+			t.Fatal(s, l.sent)
+		}
+		// A later wake replaces the result. The earlier one still ends in the History.
+		pass(5 * time.Second)
+		l.sendErr = errors.New("no route")
+		request(t, m, "send", id(1))
+		if got := result(t, m); got != model.WakeSendFailed {
+			t.Fatal(got)
+		}
+		pass(70 * time.Second)
+		if got := result(t, m); got != model.WakeSendFailed || !slices.Contains(l.history, id(1)+" "+model.WakeUnconfirmed) || !slices.Contains(l.history, id(1)+" "+model.WakeSendFailed) {
+			t.Fatal(got, l.history)
+		}
+		// Nothing is sent for a computer of a network that is not in use.
+		l.sendErr, l.sent = nil, nil
+		request(t, m, "network-off")
+		if s := request(t, m, "send", id(1)); s.Failure != "" || s.Computers[0].Wake.Result != model.WakeWrongNetwork || len(l.sent) != 0 {
+			t.Fatal(s, l.sent)
+		}
+		pass(5 * time.Second)
+		request(t, m, "forget", id(1))
+		if m.wakes[id(1)] != nil {
+			t.Fatal("the result of a forgotten computer stays")
+		}
+		request(t, m, "network-on")
+		// Forgetting does not permit an earlier second wake.
+		l.sent = nil
+		request(t, m, "send", id(2))
+		request(t, m, "forget", id(2))
+		l.found("PC-2")
+		pass(2 * time.Second)
+		if s := request(t, m, "send", id(2)); !strings.Contains(s.Failure, "five seconds") || len(l.sent) != 1 {
+			t.Fatal(s, l.sent)
+		}
+		l.answer("PC-2", nil)
+		pass(5 * time.Second)
+		request(t, m, "send", id(2))
+		count := len(l.history)
+		m.Close()
+		synctest.Wait()
+		l.questions()
+		pass(70 * time.Second)
+		if asked := l.questions(); len(l.history) != count || len(asked) != 0 {
+			t.Fatal("recorded or asked after the end", l.history, asked)
+		}
+	})
+}
+
+func TestPacketsAreSentBeforeTheListSaysSo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, m := woken(t) // both computers answer at once
+		defer m.Close()
+		l.sendTime, l.sendErr = 50*time.Millisecond, errors.New("no route")
+		if s := request(t, m, "send", id(1)); s.Failure != "" || s.Computers[0].Wake.Result != model.WakeSendFailed {
+			t.Fatal(s.Failure, s.Computers[0].Wake)
+		}
+		l.sendErr = nil
+		if s := request(t, m, "send", id(2)); s.Failure != "" || s.Computers[1].Wake.Result == model.WakeSendFailed || len(l.sent) != 2 {
+			t.Fatal(s.Failure, s.Computers[1].Wake, l.sent)
+		}
+	})
+}
+
+func TestAnswerDuringCloseChangesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, m := woken(t)
+		l.answer("PC-1", nil)
+		request(t, m, "send", id(1))
+		pass(10 * time.Second)
+		r := record(1)
+		l.answer("PC-1", &r)
+		during := func(f func()) { l.mu.Lock(); defer l.mu.Unlock(); l.asking = f }
+		during(m.Close) // the answer arrives while the runtime ends
+		pass(10 * time.Second)
+		during(nil)
+		saves := l.saves
+		pass(70 * time.Second)
+		if s, err := ParseState(l.saved); err != nil || s.Computers[0].Kept || l.saves != saves || len(l.history) != 0 {
+			t.Fatal(s, err, l.saves, saves, l.history)
 		}
 	})
 }

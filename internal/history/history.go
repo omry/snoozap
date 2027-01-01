@@ -64,7 +64,8 @@ func safeID(s string) bool {
 
 func safeResult(s string) string {
 	switch s {
-	case "active", "inactive", "unknown", "ok", "rejected", "timeout", "unavailable", "incomplete", "cancelled", "adapter_failure", "starved", "auto", "awake", "allow-sleep", "on", "off", "requested", "released", "accepted", "blocked":
+	case "active", "inactive", "unknown", "ok", "rejected", "timeout", "unavailable", "incomplete", "cancelled", "adapter_failure", "starved", "auto", "awake", "allow-sleep", "on", "off", "requested", "released", "accepted", "blocked",
+		"already_reachable", "target_reachable", "unconfirmed", "send_failed", "wrong_network":
 		return s
 	}
 	return "unavailable"
@@ -73,7 +74,7 @@ func safeResult(s string) string {
 // Add rejects unknown operations rather than retaining caller-supplied text.
 func (s *Store) Add(v Record) {
 	switch v.Operation {
-	case "probe", "state", "hold", "native", "battery", "mode", "monitor", "config":
+	case "probe", "state", "hold", "native", "battery", "mode", "monitor", "config", "wake":
 	default:
 		return
 	}

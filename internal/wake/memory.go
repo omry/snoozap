@@ -192,6 +192,14 @@ type System interface {
 	Save([]byte) error
 }
 
+// Owner adds what the runtime owner supplies to the native operations.
+type Owner interface {
+	System
+	// Send is called with the lock of the memory, so it must not wait.
+	Send(n Network, address string) error
+	Record(id, result string) // one finished wake, for the History
+}
+
 // Choose returns the one adapter that wake uses: the wired one if there are more.
 func Choose(list []Adapter) (Network, error) {
 	if wired := slices.DeleteFunc(slices.Clone(list), func(a Adapter) bool { return !a.Wired }); len(wired) > 0 {
@@ -218,7 +226,7 @@ const (
 
 // Memory finds, announces and remembers computers for the runtime owner.
 type Memory struct {
-	system System
+	system Owner
 	name   string // this computer
 
 	mu         sync.Mutex
@@ -232,6 +240,9 @@ type Memory struct {
 	finding    func()
 	findCtx    context.Context // ends when finding stops; questions use it
 	findCancel context.CancelFunc
+	active     context.Context // ends when wake on this network ends
+	deactivate context.CancelFunc
+	wakes      map[string]*model.WakeResult // ID to its last wake
 	announcing func()
 	settled    chan struct{}     // closed when the announcement is confirmed or refused
 	confirmed  bool              // the system announces this computer
@@ -247,8 +258,8 @@ type Memory struct {
 }
 
 // Start loads the machine-local state. Wake problems never stop the runtime.
-func Start(system System, name string) *Memory {
-	m := &Memory{system: system, name: name, state: NewState(), differs: map[string]Record{}, waiting: map[string]bool{}}
+func Start(system Owner, name string) *Memory {
+	m := &Memory{system: system, name: name, state: NewState(), differs: map[string]Record{}, wakes: map[string]*model.WakeResult{}, waiting: map[string]bool{}}
 	data, err := system.Load()
 	if err == nil && data != nil {
 		m.state, err = ParseState(data)
@@ -292,14 +303,23 @@ func (m *Memory) refresh(restart bool) {
 	if restart || network != m.network {
 		m.halt()
 	}
+	same := m.network
+	same.Name = network.Name // Windows can rename a network
+	if network != same {
+		m.endWakes()
+	}
 	m.network, m.reason = network, ""
 	if err != nil {
 		m.reason = err.Error()
 		return
 	}
 	if !slices.Contains(m.state.Networks, network.ID) {
+		m.endWakes()
 		m.halt()
 		return
+	}
+	if m.active == nil {
+		m.active, m.deactivate = context.WithCancel(context.Background())
 	}
 	if m.finding == nil && !m.lost {
 		session := m.session
@@ -512,6 +532,9 @@ func (m *Memory) change(r model.WakeRequest) string {
 	if m.damaged {
 		return m.reason
 	}
+	if r.Action == "send" {
+		return m.send(r.ID)
+	}
 	next := m.state
 	next.Networks, next.Computers = slices.Clone(next.Networks), slices.Clone(next.Computers)
 	known, name := true, ""
@@ -541,6 +564,10 @@ func (m *Memory) change(r model.WakeRequest) string {
 	}
 	m.state, m.unsaved = next, false
 	if r.Action == "forget" {
+		// Forgetting a computer does not permit an earlier second wake.
+		if last := m.wakes[r.ID]; last != nil && time.Since(last.RequestedAt) >= wakeAgain {
+			delete(m.wakes, r.ID)
+		}
 		if m.finding != nil && name != "" {
 			m.found(name) // it can be found again at once
 			m.found(m.differs[r.ID].Name)
@@ -571,7 +598,7 @@ func (m *Memory) status(answered map[string]bool) model.WakeStatus {
 				state = "answers"
 			}
 		}
-		computer := model.WakeComputer{ID: c.ID, Name: c.Name, Address: c.Address, State: state, LastSeen: c.LastSeen, Kept: c.Kept}
+		computer := model.WakeComputer{ID: c.ID, Name: c.Name, Address: c.Address, State: state, LastSeen: c.LastSeen, Kept: c.Kept, Wake: m.wakes[c.ID]}
 		if c.Network == m.network.ID {
 			computer.OtherAddress = m.differs[c.ID].Address
 		}
@@ -592,6 +619,7 @@ func (m *Memory) Close() {
 		return
 	}
 	m.closed = true
+	m.endWakes()
 	m.halt()
 	if m.unsaved {
 		_ = m.save(m.state)
