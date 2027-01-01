@@ -23,6 +23,7 @@ import (
 
 	"github.com/omry/snoozap/internal/app"
 	"github.com/omry/snoozap/internal/cli"
+	"github.com/omry/snoozap/internal/history"
 	"github.com/omry/snoozap/internal/ipc"
 	"github.com/omry/snoozap/internal/model"
 	native "github.com/omry/snoozap/internal/platform/windows"
@@ -316,6 +317,22 @@ func (c *tuiConsole) waitExit(t *testing.T, want uint32) {
 		t.Fatal("the child's own checks failed", c.text())
 	}
 }
+
+// repaint hides and restores the view, so the output holds one complete screen.
+func (c *tuiConsole) repaint(t *testing.T) {
+	t.Helper()
+	c.clearOutput()
+	if err := windows.ResizePseudoConsole(c.console, windows.Coord{X: 30, Y: 8}); err != nil {
+		t.Fatal(err)
+	}
+	c.waitText(t, "Resize to at least 32x10")
+	c.clearOutput()
+	if err := windows.ResizePseudoConsole(c.console, windows.Coord{X: 100, Y: 25}); err != nil {
+		t.Fatal(err)
+	}
+	c.waitText(t, "SnooZap |")
+	c.waitText(t, "q detach")
+}
 func (c *tuiConsole) text() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -330,14 +347,14 @@ func TestNativeTUIForegroundOwnsAndReleasesRuntime(t *testing.T) {
 	c.waitText(t, "Selected: ")
 	client := ipc.NewClient(ipc.Dial)
 	defer client.Close(context.Background())
-	s, err := client.Execute(context.Background(), model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
-	if err != nil || s.Deadline == nil {
-		t.Fatal(s, err)
-	}
-	c.waitText(t, "Keeping awake")
 	c.waitText(t, "q stop/release")
-	if s, err = client.Snapshot(context.Background()); err != nil {
-		t.Fatal(err)
+	c.send(t, "t")
+	c.waitText(t, "Enter confirms")
+	c.send(t, "1h\r")
+	c.waitText(t, "Keeping awake")
+	s, err := client.Snapshot(context.Background())
+	if err != nil || s.Mode != model.Awake || s.Deadline == nil || s.RemainingMS <= 3500000 || s.RemainingMS > 3600000 {
+		t.Fatal("timer entry did not set one hour", s, err)
 	}
 	assertNativeHoldAccepted(t, s)
 	c.send(t, "q")
@@ -379,23 +396,11 @@ func TestNativeTUIAttachedDetachesWithoutChangingOwner(t *testing.T) {
 	attached.waitText(t, "Selected: ")
 	attached.waitText(t, "remaining; then Auto")
 	attached.waitText(t, "q detach")
-	attached.clearOutput()
-	if err = windows.ResizePseudoConsole(attached.console, windows.Coord{X: 30, Y: 8}); err != nil {
-		t.Fatal(err)
-	}
-	attached.waitText(t, "Resize to at least 32x10")
-	attached.clearOutput()
-	if err = windows.ResizePseudoConsole(attached.console, windows.Coord{X: 100, Y: 25}); err != nil {
-		t.Fatal(err)
-	}
-	attached.waitText(t, "SnooZap |")
-	attached.waitText(t, "q detach")
+	attached.repaint(t)
 	// The console can repaint the small view before the application redraws.
 	if output := attached.text(); strings.Contains(output[strings.LastIndex(output, "SnooZap |"):], "Resize to at least 32x10") {
 		t.Fatal("restored console kept the small-terminal view", output)
 	}
-	attached.send(t, "r")
-	attached.waitText(t, "Observed state refreshed")
 	beforeQuit, err := owner.Snapshot(context.Background())
 	if err != nil || beforeQuit.Deadline == nil || !beforeQuit.Deadline.Equal(*before.Deadline) || !nativeHoldAccepted(beforeQuit) {
 		t.Fatal("attached owner was not accepted before q", beforeQuit, err)
@@ -428,13 +433,18 @@ func TestNativeTUIAgreesWithStatus(t *testing.T) {
 	}
 	defer owner.Close(context.Background())
 	remaining := regexp.MustCompile(`(\d+)m (\d\d)s remaining`)
-	for _, command := range []model.Command{
-		{Operation: "mode", Mode: model.Awake, Duration: time.Hour},
-		{Operation: "mode", Mode: model.Awake},
-		{Operation: "mode", Mode: model.Auto},
-	} {
-		if _, err = owner.Execute(context.Background(), command); err != nil {
-			t.Fatal(err)
+	c := startTUIConsole(t, "")
+	c.waitText(t, "Selected: ")
+	for _, control := range []struct {
+		keys  string
+		mode  model.Mode
+		timed bool
+	}{{"t", model.Awake, true}, {"w", model.Awake, false}, {"a", model.Auto, false}, {"s", model.AllowSleep, false}} {
+		c.clearOutput()
+		c.send(t, control.keys)
+		if control.timed {
+			c.waitText(t, "Enter confirms")
+			c.send(t, "1h\r")
 		}
 		var status model.Snapshot
 		deadline := time.Now().Add(10 * time.Second)
@@ -447,17 +457,20 @@ func TestNativeTUIAgreesWithStatus(t *testing.T) {
 			if err = json.Unmarshal(out.Bytes(), &status); err != nil {
 				t.Fatal(err)
 			}
-			if status.Mode == command.Mode && nativeHoldAccepted(status) && (command.Mode != model.Auto || status.Activity == model.Active) {
+			if status.Mode == control.mode && control.timed == (status.Deadline != nil) && nativeHoldAccepted(status) == (control.mode != model.AllowSleep) && (control.mode != model.Auto || status.Activity == model.Active) {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("owner did not hold", command, status)
+				t.Fatal("owner did not apply the control", control, status, c.text())
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		c := startTUIConsole(t, "")
-		c.waitText(t, "q detach")
-		for _, want := range []string{"Keeping awake", "Selected: " + string(status.Mode), "OS accepted the request", status.Reason} {
+		c.repaint(t)
+		title, request := "Keeping awake", "OS accepted the request"
+		if control.mode == model.AllowSleep {
+			title, request = "Normal sleep allowed", "No accepted sleep-prevention request"
+		}
+		for _, want := range []string{title, "Selected: " + string(status.Mode), request, status.Reason, "s releases hold; no Sleep cmd"} {
 			c.waitText(t, want)
 		}
 		shown := remaining.FindStringSubmatch(c.text())
@@ -471,9 +484,9 @@ func TestNativeTUIAgreesWithStatus(t *testing.T) {
 				t.Fatal("remaining time differs from status", shown, status.RemainingMS)
 			}
 		}
-		c.send(t, "q")
-		c.waitExit(t, 0)
 	}
+	c.send(t, "q")
+	c.waitExit(t, 0)
 }
 
 // recordingOwner is one owner lifetime. It records each operation it receives.
@@ -502,6 +515,10 @@ func (o *recordingOwner) Execute(_ context.Context, c model.Command) (model.Snap
 	o.record(c.Operation)
 	return model.Snapshot{SchemaVersion: 1, Sequence: 3, Mode: model.Auto}, nil
 }
+func (o *recordingOwner) History(context.Context) (history.Snapshot, error) {
+	o.record("history")
+	return history.Snapshot{SchemaVersion: 1}, nil
+}
 func (o *recordingOwner) Subscribe(context.Context) (<-chan model.Snapshot, error) {
 	o.record("subscribe")
 	updates := make(chan model.Snapshot, 1)
@@ -521,10 +538,32 @@ func (o *recordingOwner) endUpdates() {
 }
 func (o *recordingOwner) Close(context.Context) error { return nil }
 
+// This owner sends no updates, so no newer snapshot can overtake the refresh.
+func TestNativeTUIRefreshesOnce(t *testing.T) {
+	requireNative(t)
+	owner := &recordingOwner{}
+	listener, err := ipc.Listen(context.Background(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	c := startTUIConsole(t, "")
+	c.waitText(t, "Selected: ")
+	c.send(t, "r")
+	c.waitText(t, "Observed state refreshed")
+	c.send(t, "q")
+	c.waitExit(t, 0)
+	if got := strings.Join(owner.recorded(), " "); got != "subscribe status" {
+		t.Fatal("owner received", got)
+	}
+	owner.endUpdates()
+}
+
 func TestNativeTUIEndsWhenItsOwnerIsReplaced(t *testing.T) {
 	requireNative(t)
-	for _, waiting := range []bool{false, true} {
-		t.Run(map[bool]string{false: "idle", true: "refresh"}[waiting], func(t *testing.T) {
+	for name, request := range map[string]string{"idle": "", "refresh": "r", "allow sleep": "s", "history": "h"} {
+		t.Run(name, func(t *testing.T) {
+			waiting := request != ""
 			first, second := &recordingOwner{}, &recordingOwner{}
 			listener, err := ipc.Listen(context.Background(), first)
 			if err != nil {
@@ -541,10 +580,10 @@ func TestNativeTUIEndsWhenItsOwnerIsReplaced(t *testing.T) {
 			c := startTUIConsole(t, "")
 			c.waitText(t, "Selected: ")
 			if waiting {
-				c.send(t, "r")
+				c.send(t, request)
 				for deadline := time.Now().Add(10 * time.Second); !exists(waits); time.Sleep(10 * time.Millisecond) {
 					if time.Now().After(deadline) {
-						t.Fatal("refresh did not dial", c.text())
+						t.Fatal("request did not dial", c.text())
 					}
 				}
 			}
