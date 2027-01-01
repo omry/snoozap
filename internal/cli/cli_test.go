@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -195,13 +196,13 @@ func TestWakeCommands(t *testing.T) {
 	}
 	seen := time.Date(2027, 1, 1, 12, 0, 0, 0, time.Local)
 	owner := wakeOwner{Service: e, requests: &requests, status: model.WakeStatus{Network: "Home", Reason: "a reason", Enabled: true, Full: true, Computers: []model.WakeComputer{
-		{ID: id, Name: "DESK", Address: "02-00-5e-10-00-01", OtherAddress: "02-00-5e-10-00-02", State: "not-seen", LastSeen: seen, Kept: true}}}}
+		{ID: id, Name: "DESK", Address: "02-00-5e-10-00-01", OtherAddress: "02-00-5e-10-00-02", State: "not-seen", LastSeen: seen, Kept: true, Wake: &model.WakeResult{Result: model.WakeUnconfirmed}}}}}
 	for _, args := range [][]string{{"list"}, {"network", "on"}, {"network", "off"}, {"allow", "on"}, {"allow", "off"}, {"keep", id}, {"forget", id}} {
 		code, out, stderr := run(owner, args...)
 		if code != 0 || stderr != "" {
 			t.Fatal(args, code, stderr)
 		}
-		for _, text := range []string{`Wake on this network ("Home"): on`, "Allow this computer to be woken: off, announced now: false", "Unavailable: a reason", "The list is full", id + ` "DESK" state=not-seen last_seen=` + seen.Format(time.RFC3339) + " kept=true address=02-00-5e-10-00-01 announces=02-00-5e-10-00-02"} {
+		for _, text := range []string{`Wake on this network ("Home"): on`, "Allow this computer to be woken: off, announced now: false", "Unavailable: a reason", "The list is full", id + ` "DESK" state=not-seen last_seen=` + seen.Format(time.RFC3339) + " kept=true address=02-00-5e-10-00-01 wake=unconfirmed announces=02-00-5e-10-00-02"} {
 			if !strings.Contains(out, text) {
 				t.Errorf("%v: missing %q in %s", args, text, out)
 			}
@@ -210,12 +211,12 @@ func TestWakeCommands(t *testing.T) {
 	if !slices.Equal(requests, []model.WakeRequest{{Action: "list"}, {Action: "network-on"}, {Action: "network-off"}, {Action: "allow-on"}, {Action: "allow-off"}, {Action: "keep", ID: id}, {Action: "forget", ID: id}}) {
 		t.Fatal(requests)
 	}
-	for _, args := range [][]string{{}, {"list", "x"}, {"network"}, {"network", "maybe"}, {"allow", "on", "x"}, {"keep"}, {"keep", "DESK"}, {"forget", "02-00-5e-10-00-01"}, {"send"}} {
+	for _, args := range [][]string{{}, {"list", "x"}, {"network"}, {"network", "maybe"}, {"allow", "on", "x"}, {"keep"}, {"keep", "DESK"}, {"forget", "02-00-5e-10-00-01"}, {"send"}, {"send", "02-00-5e-10-00-01"}, {"send", "DESK"}, {"send", id, "9"}} {
 		if code, _, _ := run(owner, args...); code != 2 {
 			t.Error(args, code)
 		}
 	}
-	// A refused request is an error, and nothing sends a packet yet.
+	// A refused request is an error.
 	owner.status.Failure = "refused"
 	if code, out, stderr := run(owner, "network", "on"); code != 1 || out != "" || !strings.Contains(stderr, "refused") {
 		t.Fatal(code, out, stderr)
@@ -224,12 +225,79 @@ func TestWakeCommands(t *testing.T) {
 	if code, _, _ := run(owner, "list"); code != 1 {
 		t.Fatal(code)
 	}
-	closes, count := 0, len(requests)
-	if code, _, stderr := run(owner, "send", id); code != 1 || !strings.Contains(stderr, "unavailable") || len(requests) != count {
-		t.Fatal(code, stderr)
-	}
+	closes := 0
 	if code, _, stderr := run(attached{e, &closes}, "list"); code != 1 || !strings.Contains(stderr, "unavailable") {
 		t.Fatal(code, stderr)
+	}
+}
+
+// wakingOwner returns one more result of its list for each request.
+type wakingOwner struct {
+	model.Service
+	requests *[]model.WakeRequest
+	results  []string
+}
+
+func (s wakingOwner) Wake(_ context.Context, r model.WakeRequest) (model.WakeStatus, error) {
+	*s.requests = append(*s.requests, r)
+	result := s.results[min(len(*s.requests), len(s.results))-1]
+	if result == "lost" {
+		return model.WakeStatus{}, errors.New("lost")
+	}
+	if result == "refused" {
+		return model.WakeStatus{Failure: "refused"}, nil
+	}
+	if result == "forgotten" {
+		return model.WakeStatus{}, nil
+	}
+	c := model.WakeComputer{ID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", Name: "DESK"}
+	if result != "" {
+		c.Wake = &model.WakeResult{Result: result}
+	}
+	return model.WakeStatus{Computers: []model.WakeComputer{{ID: "OTHER", Wake: &model.WakeResult{Result: model.WakeReachable}}, c}}, nil
+}
+func (wakingOwner) Close(context.Context) error { return nil }
+
+func TestWakeSendWaitsForTheFinalResult(t *testing.T) {
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, test := range []struct {
+		results []string
+		code    int
+		out     string
+		err     string
+	}{
+		{[]string{model.WakeSent, model.WakeSent, model.WakeReachable}, 0, "packet_sent: Packets sent. Waiting up to 60 seconds for an answer.\ntarget_reachable: The computer answers now.\n", ""},
+		{[]string{model.WakeAlready}, 0, "already_reachable: The computer already answers.\n", ""},
+		{[]string{model.WakeUnconfirmed}, 1, "unconfirmed: The computer did not answer within 60 seconds.\n", ""},
+		{[]string{model.WakeSendFailed}, 1, "send_failed: The packets could not be sent.\n", ""},
+		{[]string{model.WakeWrongNetwork}, 1, "wrong_network: Wake is not in use on the network of this computer.\n", ""},
+		{[]string{"refused"}, 1, "", "refused\n"},
+		{[]string{model.WakeSent, "lost"}, 1, "packet_sent: Packets sent. Waiting up to 60 seconds for an answer.\n", "lost\n"},
+		{[]string{model.WakeSent, ""}, 1, "packet_sent: Packets sent. Waiting up to 60 seconds for an answer.\n", "The result of this wake is not available any more\n"},
+		{[]string{model.WakeSent, "forgotten"}, 1, "packet_sent: Packets sent. Waiting up to 60 seconds for an answer.\n", "The computer is not remembered any more\n"},
+	} {
+		t.Run(strings.Join(test.results, " "), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var requests []model.WakeRequest
+				var out, stderr bytes.Buffer
+				start := time.Now()
+				code := cli.Run(context.Background(), []string{"wake", "send", id}, strings.NewReader(""), &out, &stderr, neverStart(t), func(context.Context) (model.Service, error) {
+					return wakingOwner{requests: &requests, results: test.results}, nil
+				})
+				if code != test.code || out.String() != test.out || stderr.String() != test.err {
+					t.Fatal(code, out.String(), stderr.String())
+				}
+				// One send, then one list for each second.
+				if len(requests) != len(test.results) || requests[0] != (model.WakeRequest{Action: "send", ID: id}) || time.Since(start) != time.Duration(len(requests)-1)*time.Second {
+					t.Fatal(requests, time.Since(start))
+				}
+				for _, r := range requests[1:] {
+					if r != (model.WakeRequest{Action: "list"}) {
+						t.Fatal(requests)
+					}
+				}
+			})
+		})
 	}
 }
 

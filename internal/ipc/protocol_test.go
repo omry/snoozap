@@ -106,20 +106,20 @@ func TestWakeStrictBoundaryAndRoundTrip(t *testing.T) {
 	s := &wakeService{Service: testEngine(t)}
 	client := NewClient(testDial(t, s))
 	defer client.Close(context.Background())
-	for _, r := range []model.WakeRequest{{Action: "list"}, {Action: "network-on"}, {Action: "network-off"}, {Action: "allow-on"}, {Action: "allow-off"}, {Action: "keep", ID: id}, {Action: "forget", ID: id}} {
+	for _, r := range []model.WakeRequest{{Action: "list"}, {Action: "network-on"}, {Action: "network-off"}, {Action: "allow-on"}, {Action: "allow-off"}, {Action: "keep", ID: id}, {Action: "forget", ID: id}, {Action: "send", ID: id}} {
 		value, err := client.Wake(context.Background(), r)
 		if err != nil || value.Failure != r.Action || value.Computers[0].ID != r.ID {
 			t.Fatal(r, value, err)
 		}
 	}
 	calls := s.calls.Load()
-	for _, raw := range []string{``, `null`, `{}`, `{"action":"send","id":"` + id + `"}`, `{"action":"list","id":"` + id + `"}`, `{"action":"keep"}`, `{"action":"keep","id":"short"}`, `{"action":"keep","id":"abcdefghijklmnopqrstuvwxyz"}`,
+	for _, raw := range []string{``, `null`, `{}`, `{"action":"send"}`, `{"action":"send","id":"02-00-5e-10-00-01"}`, `{"action":"send","id":"` + id + `","port":9}`, `{"action":"list","id":"` + id + `"}`, `{"action":"keep"}`, `{"action":"keep","id":"short"}`, `{"action":"keep","id":"abcdefghijklmnopqrstuvwxyz"}`,
 		`{"action":"forget","id":"ABCDEFGHIJKLMNOPQRSTUVWX28"}`, `{"action":"list","action":"list"}`, `{"Action":"list"}`, `{"action":"list","address":"02-00-5e-10-00-01"}`, `{"action":"list","id":null}`} {
 		if _, failure := execute(context.Background(), s, request{Operation: "wake", Args: []byte(raw)}); failure == nil || failure.Code != "invalid-input" {
 			t.Errorf("admitted %s", raw)
 		}
 	}
-	if _, err := client.Wake(context.Background(), model.WakeRequest{Action: "send", ID: id}); err != model.ErrInvalidInput || s.calls.Load() != calls {
+	if _, err := client.Wake(context.Background(), model.WakeRequest{Action: "send", ID: "DESK"}); err != model.ErrInvalidInput || s.calls.Load() != calls {
 		t.Fatal(err)
 	}
 	if _, failure := execute(context.Background(), testEngine(t), request{Operation: "wake", Args: []byte(`{"action":"list"}`)}); failure == nil || failure.Code != "unavailable" {

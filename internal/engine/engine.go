@@ -480,6 +480,10 @@ func (e *Engine) run(ctx context.Context, power model.PowerBackend, clock model.
 				l.history.Clear()
 				r.reply <- response{snapshot: l.view()}
 				continue
+			case "wake-result":
+				l.history.Add(history.Record{Time: l.clock.Now(), Operation: "wake", ProbeID: r.cmd.WakeID, Result: r.cmd.WakeResult})
+				r.reply <- response{snapshot: l.view()}
+				continue
 			case "config-export":
 				r.reply <- response{snapshot: l.view(), configuration: config.Clone(l.cfg)}
 				continue

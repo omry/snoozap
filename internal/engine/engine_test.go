@@ -1068,7 +1068,8 @@ func TestResumeClearFailureCannotReuseOldAcceptance(t *testing.T) {
 	r.backend.mu.Unlock()
 	calls := r.backend.count()
 	r.events <- model.Resume
-	s := r.until(t, func(s model.Snapshot) bool { return r.backend.count() > calls })
+	r.until(t, func(s model.Snapshot) bool { return r.backend.count() > calls })
+	s := r.status(t) // the last one can be from before the resume
 	if s.NativeRequestAccepted || s.Hold.OSAccepted || s.NativeError == "" {
 		t.Fatal("old acceptance survived failed resume reconciliation:", s)
 	}
@@ -1102,20 +1103,24 @@ func TestStartupReleaseAfterDoesNotReacquireWithinFailureEpisode(t *testing.T) {
 	})
 	cfg := parse(t, `{"schema_version":1,"probes":{"app":{"type":"process","name":"work.exe","interval_ms":1000,"timeout_ms":100,"on_startup_unknown":"hold","on_error":"release_after","grace_seconds":2}},"rules":[{"id":"work","when":{"probe":"app"}}]}`)
 	r := newRig(t, cfg, func(config.Probe) model.Probe { return adapter })
+	// The next probe starts only after the engine has the result of this one.
+	received := func(s model.Snapshot) bool {
+		return s.Probes[0].ObservedAt != nil && s.Probes[0].ObservedAt.Equal(r.clock.Now())
+	}
 	waitCheck(t, called)
 	r.until(t, func(s model.Snapshot) bool {
-		return len(s.Rules) == 1 && s.Rules[0].Startup && s.DesiredHold
+		return received(s) && len(s.Rules) == 1 && s.Rules[0].Startup && s.DesiredHold
 	})
 
 	r.clock.advance(2 * time.Second)
 	waitCheck(t, called)
 	r.until(t, func(s model.Snapshot) bool {
-		return len(s.Rules) == 1 && !s.DesiredHold && !s.NativeRequestActive && !s.Rules[0].Startup
+		return received(s) && len(s.Rules) == 1 && !s.DesiredHold && !s.NativeRequestActive && !s.Rules[0].Startup
 	})
 	r.clock.advance(time.Second)
 	waitCheck(t, called)
 	r.until(t, func(s model.Snapshot) bool {
-		return len(s.Rules) == 1 && !s.DesiredHold && !s.NativeRequestActive && !s.Rules[0].Startup
+		return received(s) && len(s.Rules) == 1 && !s.DesiredHold && !s.NativeRequestActive && !s.Rules[0].Startup
 	})
 
 	mu.Lock()
@@ -1124,7 +1129,7 @@ func TestStartupReleaseAfterDoesNotReacquireWithinFailureEpisode(t *testing.T) {
 	r.clock.advance(time.Second)
 	waitCheck(t, called)
 	r.until(t, func(s model.Snapshot) bool {
-		return s.Activity == model.Inactive && !s.DesiredHold && !s.Rules[0].Startup
+		return received(s) && s.Activity == model.Inactive && !s.DesiredHold && !s.Rules[0].Startup
 	})
 
 	mu.Lock()
@@ -1133,7 +1138,7 @@ func TestStartupReleaseAfterDoesNotReacquireWithinFailureEpisode(t *testing.T) {
 	r.clock.advance(time.Second)
 	waitCheck(t, called)
 	r.until(t, func(s model.Snapshot) bool {
-		return s.Activity == model.Unknown && !s.DesiredHold && !s.Rules[0].Startup
+		return received(s) && s.Activity == model.Unknown && !s.DesiredHold && !s.Rules[0].Startup
 	})
 
 	r.command(t, model.Command{Operation: "monitor", Monitoring: false})
@@ -1354,5 +1359,19 @@ func TestStatusObservationSucceedsWhenNativeRetryIsRejected(t *testing.T) {
 	s, err := r.engine.Snapshot(context.Background())
 	if err != nil || !s.Hold.Requested || s.Hold.OSAccepted || s.NativeError == "" {
 		t.Fatal("observation claimed success of native protection or failed to report it", s, err)
+	}
+}
+
+func TestFinishedWakeOnlyAddsHistory(t *testing.T) {
+	e := New(context.Background(), &fakeBackend{}, nil, "")
+	defer e.Close(context.Background())
+	before, _ := e.Snapshot(context.Background())
+	after, err := e.Execute(context.Background(), model.Command{Operation: "wake-result", WakeID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", WakeResult: model.WakeReachable})
+	h, _ := e.History(context.Background())
+	if r := h.Records[len(h.Records)-1]; err != nil || r.Operation != "wake" || r.ProbeID != "ABCDEFGHIJKLMNOPQRSTUVWXYZ" || r.Result != model.WakeReachable {
+		t.Fatal(h, err)
+	}
+	if after.Mode != before.Mode || after.DesiredHold != before.DesiredHold || after.ConfigurationRevision != before.ConfigurationRevision {
+		t.Fatal("a wake changed the engine", before, after)
 	}
 }
