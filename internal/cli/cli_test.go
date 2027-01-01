@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -169,15 +170,66 @@ func TestForegroundConsoleExitsWhenAttachedCallerStopsOwner(t *testing.T) {
 		t.Fatal(code)
 	}
 }
-func TestWakeUnavailableDoesNotCreateFutureAuthority(t *testing.T) {
+
+type wakeOwner struct {
+	model.Service
+	requests *[]model.WakeRequest
+	status   model.WakeStatus
+	err      error
+}
+
+func (s wakeOwner) Wake(_ context.Context, r model.WakeRequest) (model.WakeStatus, error) {
+	*s.requests = append(*s.requests, r)
+	return s.status, s.err
+}
+func (wakeOwner) Close(context.Context) error { return nil }
+
+func TestWakeCommands(t *testing.T) {
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	e := fixture(t, false)
-	closes := 0
-	for _, args := range [][]string{{"wake", "list"}, {"wake", "send", "remembered-id"}} {
-		var stderr bytes.Buffer
-		code := cli.Run(context.Background(), args, strings.NewReader(""), io.Discard, &stderr, neverStart(t), func(context.Context) (model.Service, error) { return attached{e, &closes}, nil })
-		if code != 1 || !strings.Contains(stderr.String(), "unavailable") {
-			t.Fatal(code, stderr.String())
+	var requests []model.WakeRequest
+	run := func(s model.Service, args ...string) (int, string, string) {
+		var out, stderr bytes.Buffer
+		code := cli.Run(context.Background(), append([]string{"wake"}, args...), strings.NewReader(""), &out, &stderr, neverStart(t), func(context.Context) (model.Service, error) { return s, nil })
+		return code, out.String(), stderr.String()
+	}
+	seen := time.Date(2027, 1, 1, 12, 0, 0, 0, time.Local)
+	owner := wakeOwner{Service: e, requests: &requests, status: model.WakeStatus{Network: "Home", Reason: "a reason", Enabled: true, Full: true, Computers: []model.WakeComputer{
+		{ID: id, Name: "DESK", Address: "02-00-5e-10-00-01", OtherAddress: "02-00-5e-10-00-02", State: "not-seen", LastSeen: seen, Kept: true}}}}
+	for _, args := range [][]string{{"list"}, {"network", "on"}, {"network", "off"}, {"allow", "on"}, {"allow", "off"}, {"keep", id}, {"forget", id}} {
+		code, out, stderr := run(owner, args...)
+		if code != 0 || stderr != "" {
+			t.Fatal(args, code, stderr)
 		}
+		for _, text := range []string{`Wake on this network ("Home"): on`, "Allow this computer to be woken: off, announced now: false", "Unavailable: a reason", "The list is full", id + ` "DESK" state=not-seen last_seen=` + seen.Format(time.RFC3339) + " kept=true address=02-00-5e-10-00-01 announces=02-00-5e-10-00-02"} {
+			if !strings.Contains(out, text) {
+				t.Errorf("%v: missing %q in %s", args, text, out)
+			}
+		}
+	}
+	if !slices.Equal(requests, []model.WakeRequest{{Action: "list"}, {Action: "network-on"}, {Action: "network-off"}, {Action: "allow-on"}, {Action: "allow-off"}, {Action: "keep", ID: id}, {Action: "forget", ID: id}}) {
+		t.Fatal(requests)
+	}
+	for _, args := range [][]string{{}, {"list", "x"}, {"network"}, {"network", "maybe"}, {"allow", "on", "x"}, {"keep"}, {"keep", "DESK"}, {"forget", "02-00-5e-10-00-01"}, {"send"}} {
+		if code, _, _ := run(owner, args...); code != 2 {
+			t.Error(args, code)
+		}
+	}
+	// A refused request is an error, and nothing sends a packet yet.
+	owner.status.Failure = "refused"
+	if code, out, stderr := run(owner, "network", "on"); code != 1 || out != "" || !strings.Contains(stderr, "refused") {
+		t.Fatal(code, out, stderr)
+	}
+	owner.err = errors.New("lost")
+	if code, _, _ := run(owner, "list"); code != 1 {
+		t.Fatal(code)
+	}
+	closes, count := 0, len(requests)
+	if code, _, stderr := run(owner, "send", id); code != 1 || !strings.Contains(stderr, "unavailable") || len(requests) != count {
+		t.Fatal(code, stderr)
+	}
+	if code, _, stderr := run(attached{e, &closes}, "list"); code != 1 || !strings.Contains(stderr, "unavailable") {
+		t.Fatal(code, stderr)
 	}
 }
 
@@ -255,10 +307,20 @@ func screenOf(t *testing.T, s model.Snapshot) string {
 	done := make(chan error, 1)
 	go func() { done <- tui.Run(context.Background(), observedOwner{snapshot: s}, in, out, false) }()
 	// The test has no console, so report its size in the input stream. Repeat it:
-	// Bubble Tea's own 0x0 start size can arrive after the first report.
+	// Bubble Tea's own 0x0 start size can arrive after the first report. The same
+	// writer sends q last, so no later report can follow it.
+	shown := make(chan struct{})
 	go func() {
-		for err := error(nil); err == nil; time.Sleep(20 * time.Millisecond) {
-			_, err = io.WriteString(keys, "\x1b[48;24;100;480;1000t")
+		for {
+			select {
+			case <-shown:
+				_, _ = io.WriteString(keys, "q")
+				return
+			case <-time.After(20 * time.Millisecond):
+				if _, err := io.WriteString(keys, "\x1b[48;24;100;480;1000t"); err != nil {
+					return
+				}
+			}
 		}
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -268,7 +330,7 @@ func screenOf(t *testing.T, s model.Snapshot) string {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	go func() { _, _ = io.WriteString(keys, "q") }()
+	close(shown)
 	select {
 	case err := <-done:
 		if err != nil {
