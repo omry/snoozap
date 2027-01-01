@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "9759014a6fa40c0ef0812c7ef7a23195d88dcf9ef7bd34c78a358637dfc886bc"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "a70bb7b097e3aad3e6c821ad053c972adb3ddb764a2897bb444ad9884f328c0e"}
 ---
 # SnooZap implementation plan
 
@@ -32,8 +32,7 @@ records inspected prerequisites and uncertainty.
 
 ## Engineering baseline and delivery gates
 
-There is no product source to adapt. Start a Go module `github.com/omry/snoozap`.
-Initial exact pins are Go 1.26.10, Wails v3.1.0, Bubble Tea v2.1.1 via
+The product is the Go module `github.com/omry/snoozap`. Its exact pins are Go 1.26.10, Wails v3.1.0, Bubble Tea v2.1.1 via
 `charm.land/bubbletea/v2`, and official MCP Go SDK v1.8.0. Use standard Go HTTP,
 JSON, contexts and tests, plus native platform calls behind build constraints.
 Pin other direct native/discovery dependencies at implementation after API/source
@@ -467,12 +466,17 @@ reviewed slice has added this check to the desktop app. Slice 20 adds it, and sl
 
 On 2027-01-01 the owner decided that a running SnooZap wakes other SnooZap computers
 itself and accepts no wake request from the network. Slice 11 (the remote wake page)
-and the LAN listener of slice 10 are removed. Slice 10 is replaced by 10.1 and 10.2.
+and the LAN listener of slice 10 are removed. Slice 10 is replaced by 10.1 and
+10.2, and 10.2 by 10.2.1 and 10.2.2.
 A security review of the concept preceded this decision. Its accepted results are in
 the rules below.
 
-Slice 10.1 finds and remembers computers. Slice 10.2 wakes them and shows the
-outcome. Both use the HLD rules without additions:
+Slice 10.1 finds and remembers computers. Slice 10.2.1 wakes them, observes the
+outcome and serves the command line. Slice 10.2.2 adds the Computers page to the
+desktop window and the terminal, and the check with a physical computer. The split
+keeps each review small: 10.1 needed about 1,400 production lines instead of the
+forecast 500 to 750, mainly for Windows network and callback code. All three use the
+HLD rules without additions:
 
 - The runtime owner is the only component that announces, finds, remembers and
   wakes. CLI, desktop and TUI use local IPC.
@@ -587,7 +591,7 @@ instructions count as production lines under the existing estimate convention.
 | Requirement 5: native UI/TUI/status/history/simple controls | 4/7/8/9; 12.1 verifies manual zero-setup/timed mode, monitoring distinctions, diagnostics and access |
 | Requirement 6: complete Windows before Mac/Linux | 12.1 is a hard dependency for 13; 16.1 is a hard dependency for 17.1 |
 | Requirement 7: Mac closed-lid on AC/battery | 13 owner-deferred hardware/mechanism decision; 15 conditional implementation; 16.1 physical acceptance; no idle-only substitution |
-| Requirement 8: wake of remembered SnooZap computers, truthful results and no network server | 10.1/10.2 own finding, memory, wake and its controls; 12.1/16.1/18.1 verify actual target wake and the absence of a listening socket |
+| Requirement 8: wake of remembered SnooZap computers, truthful results and no network server | 10.1/10.2.1/10.2.2 own finding, memory, wake and its controls; 12.1/16.1/18.1 verify actual target wake and the absence of a listening socket |
 | Prose: battery limits, startup/reset, display/locking | 2/3 own common/Windows behavior; 14.1/15/17.1 own native additions; complete platform slices verify actual outcomes |
 | Prose: portability, safe credentials/config, diagnostics, startup | 1/3/4/8 own shared/Windows behavior; 12.1/14.1/16.1/17.1/18.1 port/package/verify |
 | Selected UX and unconditional timed controls | 2 owns semantics; 7/8/9 implement selected native/text flows; 12.1 verifies keyboard, scaling, state and release |
@@ -612,7 +616,7 @@ dependencies and disposable probes. Do not use added-plus-removed edit churn.
 Shared foundations/tests are counted once in their owning Windows prerequisite.
 Every canonical slice has separate inclusive production/test line ranges.
 
-Project envelope: **11,848–18,640 production lines** and **14,629–23,180 test
+Project envelope: **11,998–18,740 production lines** and **14,829–23,430 test
 lines**. This includes a conditional Mac closed-lid envelope of 800–1,600 production
 and 900–1,800 test lines, not a chosen mechanism or a ready implementation task.
 The design investigation counts zero shipped/test code because it delivers
