@@ -1244,7 +1244,7 @@
     {
       "id": "snoozap/10.2",
       "parent": "snoozap/10",
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/10.2] Wake a remembered computer and show the result",
@@ -1296,6 +1296,104 @@
         "tests": [
           400,
           750
+        ]
+      }
+    },
+    {
+      "id": "snoozap/10.2.1",
+      "parent": "snoozap/10.2",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/10.2.1] Wake a remembered computer from the command line",
+        "responsibility": "Wake a remembered computer after an explicit local request, observe the result and show it in the wake list. Send three standard magic packets to the subnet broadcast address of the current enabled network from its own adapter. An explicit wake always sends. Judge reachability only by an answer that the same ID with the remembered address gives after the request, for at most 60 seconds. The request does not wait for the result of the wake. Record each wake in the History. Add the wake send command. Add no permission system, automatic retry, hold or network input. The desktop and terminal pages belong to 10.2.2.",
+        "paths": [
+          "internal/wake/send.go",
+          "internal/wake/memory.go",
+          "internal/wake/wake_test.go",
+          "internal/app/windows.go",
+          "internal/engine/engine.go",
+          "internal/engine/engine_test.go",
+          "internal/history/history.go",
+          "internal/history/history_test.go",
+          "internal/model/model.go",
+          "internal/ipc/protocol_test.go",
+          "internal/cli/cli.go",
+          "internal/cli/cli_test.go",
+          "tests/windows/wake_test.go"
+        ],
+        "dependencies": [
+          "snoozap/10.1"
+        ],
+        "acceptance": [
+          "Already reachable, packet sent, reachable again, unconfirmed after 60 seconds, send failure and wrong network are distinct in the wake list and in the command. No text claims that a sent packet woke a computer. A cached record of a sleeping computer never counts as reachable and never stops a packet.",
+          "Only a remembered computer can be named. No input accepts an address, port or packet. A computer that is not remembered on the current enabled network gets the result wrong network, and no packet is sent. A second wake of the same computer within five seconds is refused.",
+          "Packets leave only through the adapter of the enabled network, never through VPN, WSL or virtual adapters.",
+          "The result target reachable marks the entry as kept; other results do not. History records each wake with its operation, result and remembered ID, without physical addresses.",
+          "The wake send command waits for the final result without one long IPC call, and exits with 0 only for a reachable computer.",
+          "Two Windows systems prove the packets on the network and each observed result. One of them is asleep when the packets are sent. Its host may wake it in this check, because a virtual machine does not wake from a packet."
+        ]
+      },
+      "display": {
+        "summary": "Wake from the command line with truthful results",
+        "production": [
+          300,
+          400
+        ],
+        "tests": [
+          300,
+          500
+        ]
+      }
+    },
+    {
+      "id": "snoozap/10.2.2",
+      "parent": "snoozap/10.2",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/10.2.2] Show and wake computers in the desktop window and the terminal",
+        "responsibility": "Add one Computers page to the desktop window and one to the terminal screen, with the list, both settings, keep, forget and wake. In the terminal, o opens the page; on it, up and down select a computer, Enter wakes it, e keeps it, x forgets it, n switches wake on this network and m switches whether this computer may be woken. The mode keys keep their meaning. Both use the existing wake operation of the owner and show its results and reasons. The setup text says that the computer name is announced and that any device on the network can send the same packet. Add no second wake logic, permission system or background polling while the page is not shown. Prove the complete feature with a physical computer.",
+        "paths": [
+          "internal/desktop/app.go",
+          "internal/desktop/setup.go",
+          "internal/tui/commands.go",
+          "internal/tui/model.go",
+          "internal/tui/views.go",
+          "internal/tui/model_test.go",
+          "frontend/index.html",
+          "frontend/styles.css",
+          "frontend/assets.go",
+          "frontend/package.json",
+          "frontend/tsconfig.json",
+          "frontend/setup.ts",
+          "frontend/setup.test.ts",
+          "frontend/wake.ts",
+          "frontend/wake.test.ts",
+          "tests/windows/setup_test.go",
+          "tests/windows/tui_test.go"
+        ],
+        "dependencies": [
+          "snoozap/10.2.1"
+        ],
+        "acceptance": [
+          "Both pages show the same computers, states, settings, reasons and wake results as the wake list, and change them only through the owner. A computer that does not answer is shown as not seen, not as asleep.",
+          "Already reachable, packet sent, reachable again, unconfirmed after 60 seconds, send failure and wrong network are distinct on both pages. No text claims that a sent packet woke a computer.",
+          "Computer names are shown as plain text. No page accepts an address, port or packet.",
+          "The page asks the owner only while it is shown, and a slow or lost answer does not block the other controls.",
+          "Keyboard use works in both, and the desktop page has accessible names and status messages.",
+          "A physical supported Windows computer on the same network is woken from sleep by another running SnooZap. The record names its adapter, firmware and sleep state. This check needs a computer that the owner provides."
+        ]
+      },
+      "display": {
+        "summary": "Computers page in the desktop window and the terminal",
+        "production": [
+          300,
+          450
+        ],
+        "tests": [
+          300,
+          500
         ]
       }
     },
@@ -1355,7 +1453,7 @@
           "tests/windows/tray_test.go"
         ],
         "dependencies": [
-          "snoozap/10.2"
+          "snoozap/10.2.2"
         ],
         "acceptance": [
           "After its owner is replaced, an attached desktop app sends no status, mode, configuration or wake operation to the replacement and says that protection is unconfirmed.",

@@ -5,7 +5,8 @@ name-only rename, the owner approved the WSL process-check lifecycle amendment
 described below. Original exact-byte stamps remain historical evidence;
 current review evidence is recorded separately. On 2027-01-01 the owner
 approved waking other SnooZap computers without a network server, in place of the
-LAN listener, the wake-host role and the remote wake page. No implementation is authorized.
+LAN listener, the wake-host role and the remote wake page. The implementation plan
+records what is authorized for delivery.
 See [rename provenance](supporting/rename-notes.md) and the
 [WSL investigation and owner decision](supporting/implementation-plan/wsl-lifecycle-evidence.md).
 
@@ -446,7 +447,7 @@ received value as bounded, untrusted text, never as HTML, a path or a command.
 
 Remember at most 32 computers. Store the ID, network identity, one physical address,
 display name, last-seen time and whether the entry is kept. An entry is kept after
-the user marks it or after a confirmed wake. Kept entries are never removed
+the user marks it or after a wake with the result `target_reachable`. Kept entries are never removed
 automatically. When the list is full, a new computer replaces the entry that is not
 kept and was seen least recently; if all are kept, show that the list is full. When
 a known ID announces another physical address, keep the stored address and show the
@@ -463,13 +464,16 @@ A cached record is not evidence that a computer is awake, because a sleeping com
 can stay in the cache for more than an hour. Judge reachability only by an answer that
 the target gives after the request. Report `already_reachable` if it answers before
 the first packet can have woken it, within two seconds. Otherwise report `packet_sent`,
-then `target_reachable` if the same ID answers within 60 seconds, or `unconfirmed`. A
-send error is `send_failed`. A missing or changed network is `wrong_network`. These are
+then `target_reachable` if the same ID answers with the stored address within 60
+seconds, or `unconfirmed`. A
+send error is `send_failed`. A missing or changed network is `wrong_network`; this is
+also the result, without a packet, for a computer that is remembered only on another
+network. These are
 observations, not proof that a user session is unlocked or that T3 is ready. Discovery
 is not authenticated. Record each wake in the local in-memory History with the
 operation, the result and the remembered ID, without physical addresses.
 
-The send call returns at once. The wake list carries the latest result of each
+The send call does not wait for the result of the wake. The wake list carries the latest result of each
 computer, and every client reads it there. `snoozap wake send` reads it until a final
 result. It exits with 0 for `already_reachable` and `target_reachable`, otherwise 1.
 

@@ -75,8 +75,10 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ✅ Done | `snoozap/9.1.3` | Terminal controls, timer entry, Probes and History pages | 133–190 | 344–560 |
 | ✅ Done | `snoozap/9.2` | Bounded TUI configuration drafts using existing candidate validation | 200–300 | 200–350 |
 | ↪ Replaced | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
-| ⏳ Pending | `snoozap/10.1` | Found and remembered computers, without a network server | 500–750 | 450–800 |
-| ⏳ Pending | `snoozap/10.2` | Wake from CLI, desktop and TUI with truthful results | 450–750 | 400–750 |
+| ✅ Done | `snoozap/10.1` | Found and remembered computers, without a network server | 500–750 | 450–800 |
+| ↪ Replaced | `snoozap/10.2` | Wake from CLI, desktop and TUI with truthful results | 450–750 | 400–750 |
+| ⏳ Pending | `snoozap/10.2.1` | Wake from the command line with truthful results | 300–400 | 300–500 |
+| ⏳ Pending | `snoozap/10.2.2` | Computers page in the desktop window and the terminal | 300–450 | 300–500 |
 | — Removed | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
 | ⏳ Pending | `snoozap/20` | Attached desktop app never commands a replacement owner | 40–150 | 80–250 |
 | ↪ Replaced | `snoozap/12` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
@@ -91,5 +93,5 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ⏳ Pending | `snoozap/17.1` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
 | ↪ Replaced | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
 | ⏳ Pending | `snoozap/18.1` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
-| | **Project total** | Current slices; replaced parents excluded. | **11,848–18,640** | **14,629–23,180** |
+| | **Project total** | Current slices; replaced parents excluded. | **11,998–18,740** | **14,829–23,430** |
 <!-- awd:slice-table:end -->

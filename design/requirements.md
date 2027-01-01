@@ -2,8 +2,10 @@
 
 Status: owner-approved requirements, renamed to SnooZap at the owner's request.
 The pre-rename review and approval evidence is retained; its exact-byte stamp
-does not attest this name-only revision. Requirements approval does not authorize
-implementation. See [rename provenance](supporting/rename-notes.md).
+does not attest this revision. On 2027-01-01 the owner replaced the earlier remote
+wake requirements: a running SnooZap now wakes other SnooZap computers on the local
+network itself. Requirements approval does not authorize implementation. See
+[rename provenance](supporting/rename-notes.md).
 
 ## Purpose
 
@@ -18,8 +20,8 @@ Complete and verify each platform through its user-facing workflows before
 moving to the next platform. macOS includes continued work with the lid closed.
 Waking another SnooZap computer is an optional capability with external prerequisites.
 
-The repository is public at https://github.com/omry/snoozap. Go is a candidate
-implementation language; it is not yet an accepted architecture decision.
+The repository is public at https://github.com/omry/snoozap. The approved
+architecture selects Go as the implementation language.
 
 ## Activity and conditions
 
@@ -39,9 +41,8 @@ implementation language; it is not yet an accepted architecture decision.
   outside the current agreed scope.
 - Include power-source conditions for use in logical combinations.
 
-The exact rule configuration interface and HTTP condition contract remain
-architecture work. T3 may start as a specialized integration; whether it can
-reuse the generic HTTP machinery depends on its actual protocol and authentication.
+The architecture defines the exact rule configuration interface, the HTTP
+condition contract and the specialized T3 integration.
 
 ## Monitoring failure
 
@@ -54,9 +55,9 @@ The defensive default protects potentially active work by retaining sleep
 prevention when a previously active probe becomes unreadable.
 
 A failed observation does not establish that work has finished. Show the
-monitoring failure separately from a successful inactive observation. Exact
-startup behavior, timeout settings and interaction with logical combinations
-remain public-contract design work. A condition failure inside a NOT expression
+monitoring failure separately from a successful inactive observation. The
+architecture defines the exact startup behavior, timeout settings and interaction
+with logical combinations. A condition failure inside a NOT expression
 must not be silently treated as a trustworthy true or false observation.
 
 ## User experience
@@ -70,8 +71,8 @@ must not be silently treated as a trustworthy true or false observation.
 - Support text operation with a TUI.
 - Make UI and TUI explanations agree about activity, overrides and failures.
 
-The exact control labels, manual override behavior, diagnostic retention and
-configuration surfaces will be presented in the architecture's public contract.
+The architecture's public contract defines the exact control labels, manual
+override behavior, diagnostic retention and configuration surfaces.
 
 ## Platform behavior
 
@@ -82,9 +83,9 @@ request establishes closed-lid operation on a Mac.
 Declare supported platform and hardware conditions, show failures truthfully,
 and verify the actual behavior on each target platform. Support sleep prevention
 on battery as well as while plugged in, with configurable battery limits. This
-includes Mac closed-lid operation where technically supported. The exact default
-battery policy, thresholds, closed-lid support conditions and any privileged
-installation requirements remain architecture and engineering work.
+includes Mac closed-lid operation where technically supported. The architecture
+defines the default battery policy and thresholds. The Mac closed-lid support
+conditions and any privileged installation requirements remain open.
 
 ## Optional wake of other SnooZap computers
 
@@ -101,8 +102,10 @@ wake page and no network server for other devices. An instance on a computer tha
 is always on can serve only to wake others. That role needs no sleep-prevention
 hold.
 
-Each computer's user decides whether that computer may be woken and on which
-networks SnooZap announces it. There are no permissions for who may wake whom.
+Each computer's user decides whether and on which networks SnooZap announces that
+computer as a wake target. When the user turns this off, the announcement ends.
+Computers that still remember it can wake it.
+There are no permissions for who may wake whom.
 Conventional hardware Wake-on-LAN is not sender-authenticated, so SnooZap cannot
 prevent direct wake packets from other devices on the local network. Finding a
 computer grants no access to its diagnostics, configuration, credentials or
@@ -117,9 +120,10 @@ router, or a remote session to a computer that runs SnooZap. Automatic waking
 from an ordinary T3 or other remote-control connection attempt is outside the
 current scope.
 
-The discovery mechanism, remembered-target lifecycle, hardware wake states and
-post-wake checks remain engineering work. Mac closed-lid wake must be verified
-separately from idle-sleep prevention.
+The architecture defines the discovery mechanism, the remembered-target lifecycle,
+the wake results and the post-wake checks. Hardware wake states are verified on
+each platform. Mac closed-lid wake must be verified separately from idle-sleep
+prevention.
 
 ## Normal operation and boundaries
 
@@ -164,24 +168,21 @@ credentials. Normal sleep prevention must not unlock the machine.
 
 ## Remaining owner decisions and engineering work
 
-All four interview topics and the complete requirements summary, including the
-defensive failure default, have received explicit owner approval.
-The architecture must present the remaining concrete public behavior and defaults
-for its own approval, including settings, limits, startup and failure cases.
+All four interview topics and the original requirements summary, including the
+defensive failure default, have received explicit owner approval. The owner also
+approved the wake change of 2027-01-01. The approved architecture presents the
+concrete public behavior and defaults, including settings, limits, startup and
+failure cases. The Mac closed-lid mechanism still needs an owner decision.
 
-Engineering work includes external T3 authentication, host-to-WSL access,
-precise status semantics, logical evaluation with unknown observations,
-OS-specific sleep prevention and recovery, UI/TUI integration, packaging,
-startup, credential protection, diagnostic redaction, optional discovery of other
-SnooZap computers, and verification of closed-lid and Wake-on-LAN behavior.
-These are finite investigations for architecture and detailed planning; a
-question being answered does not establish requirements approval or
-implementation readiness. [Interview and research evidence](supporting/requirements/interview-evidence.md)
+The remaining work is implementation and platform verification: external T3
+authentication, host-to-WSL access, OS-specific sleep prevention and recovery,
+UI/TUI integration, packaging, startup, credential protection, diagnostic
+redaction, optional discovery of other SnooZap computers, and the verification of
+closed-lid and Wake-on-LAN behavior. [Interview and research evidence](supporting/requirements/interview-evidence.md)
 is context, not a substitute for owner approval or platform verification.
 
 ## Current exclusions
 
-This workflow produces requirements, architecture and an implementation plan.
-It does not implement or install the product, configure services or firmware,
-publish documents, or change machine power or network settings. No product code
-or platform behavior has yet been delivered.
+The original planning workflow produced only requirements, architecture and an
+implementation plan. The [implementation plan](implementation-plan.md) and the
+[overview](overview.md) record the delivery authorization and progress.
