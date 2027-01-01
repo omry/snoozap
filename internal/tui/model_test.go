@@ -28,6 +28,8 @@ type fakeService struct {
 	closeErr      error
 	closed        atomic.Int32
 	snapshotCalls atomic.Int32
+	records       []history.Record
+	historyCalls  int
 	ready         chan struct{}
 	updates       chan model.Snapshot
 	closedCh      chan struct{}
@@ -43,7 +45,8 @@ func (s *fakeService) Execute(_ context.Context, c model.Command) (model.Snapsho
 	return s.snapshot, s.err
 }
 func (s *fakeService) History(context.Context) (history.Snapshot, error) {
-	return history.Snapshot{SchemaVersion: 1}, s.err
+	s.historyCalls++
+	return history.Snapshot{SchemaVersion: 1, Records: s.records}, s.err
 }
 func (s *fakeService) Close(ctx context.Context) error {
 	s.closed.Add(1)
@@ -117,25 +120,344 @@ func TestObservedProtectionAndSharedSnapshot(t *testing.T) {
 	}
 }
 
-// A key must never reach the owner as a mode, timer or History request.
-func TestScreenIsReadOnlyAndShowsOnlyItsControls(t *testing.T) {
+// held is an accepted state of one owner. Each mode has its own hold result.
+func held(sequence uint64, mode model.Mode) model.Snapshot {
+	on := mode == model.Awake
+	s := model.Snapshot{SchemaVersion: 1, Sequence: sequence, Mode: mode, NativeRequestActive: on, NativeRequestAccepted: on, Hold: model.Hold{Requested: on, OSAccepted: on},
+		Limitations: []string{"a limitation"}, Probes: []model.ProbeStatus{{ID: "a-probe", State: model.Inactive}}}
+	if on {
+		deadline := time.Now().Add(time.Hour)
+		s.Deadline, s.RemainingMS = &deadline, 3600000
+	}
+	return s
+}
+
+// open shows one page through its own key.
+func open(t *testing.T, m screen, page int) screen {
+	t.Helper()
+	var cmd tea.Cmd
+	if page == probesPage {
+		m, _ = update(m, key("p"))
+	} else if page == historyPage {
+		if m, cmd = update(m, key("h")); cmd == nil {
+			t.Fatal("History was not requested")
+		}
+		m, _ = update(m, cmd())
+	}
+	if m.page != page || m.busy {
+		t.Fatal("page did not open", page, m.page, m.busy)
+	}
+	return m
+}
+
+func TestEachControlSendsOneRequestAndShowsTheOwnerState(t *testing.T) {
+	for page, detail := range []string{"a limitation", "a-probe: inactive", "mode awake"} {
+		for control, want := range map[string]model.Command{
+			"w": {Operation: "mode", Mode: model.Awake}, "a": {Operation: "mode", Mode: model.Auto}, "s": {Operation: "mode", Mode: model.AllowSleep},
+			"t": {Operation: "mode", Mode: model.Awake, Duration: time.Hour},
+		} {
+			m := fresh()
+			s := m.service.(*fakeService)
+			s.records = []history.Record{{Operation: "mode", Result: "awake"}}
+			m, _ = update(m, observed{held(1, model.Auto), true})
+			m = open(t, m, page)
+			m, cmd := update(m, key(control))
+			if control == "t" {
+				if cmd != nil || !m.editing {
+					t.Fatal("timer entry sent a request")
+				}
+				m, _ = update(m, tea.PasteMsg{Content: "1h"})
+				m, cmd = update(m, key("enter"))
+			}
+			if cmd == nil || !m.busy || len(s.commands) != 0 {
+				t.Fatal(page, control, "did not request its mode")
+			}
+			for _, k := range []string{"w", "t", "a", "s", "r", "h"} {
+				if next, again := update(m, key(k)); again != nil || next.editing || next.page != page {
+					t.Fatal(page, control, "allowed a second request", k)
+				}
+			}
+			s.snapshot = held(2, want.Mode)
+			m, _ = update(m, cmd())
+			if len(s.commands) != 1 || s.commands[0].Operation != want.Operation || s.commands[0].Mode != want.Mode || s.commands[0].Duration != want.Duration {
+				t.Fatal(page, control, s.commands)
+			}
+			expected := []string{"Selected: " + string(want.Mode), "Change confirmed", "s releases hold; no Sleep cmd", detail}
+			if want.Mode == model.Awake {
+				expected = append(expected, "Keeping awake", "OS accepted the request", "60m 00s remaining")
+			} else {
+				expected = append(expected, "No accepted sleep-prevention request")
+			}
+			v := m.View().Content
+			for _, text := range expected {
+				if !strings.Contains(v, text) {
+					t.Errorf("page %d after %s does not show %q: %q", page, control, text, v)
+				}
+			}
+			if m.busy || want.Mode != model.Awake && strings.Contains(v, "remaining") {
+				t.Error(page, control, "kept an old state", v)
+			}
+		}
+	}
+	m := fresh()
+	for _, k := range []string{"w", "t", "a", "s"} {
+		if next, cmd := update(m, key(k)); cmd != nil || next.editing {
+			t.Fatal("mode change without an owner observation", k)
+		}
+	}
+}
+
+func TestConfirmedChangeKeepsNewerSnapshot(t *testing.T) {
+	m := fresh()
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	m, _ = update(m, key("w"))
+	m, _ = update(m, observed{held(5, model.Auto), true})
+	if !m.busy {
+		t.Fatal("a pushed snapshot cleared the request")
+	}
+	m, _ = update(m, reply{snapshot: held(4, model.Awake)})
+	if m.uncertain || m.busy || m.snapshot.Sequence != 5 || m.snapshot.Mode != model.Auto {
+		t.Fatal("older reply changed the confirmation or the displayed state", m.snapshot)
+	}
+}
+
+func TestUnconfirmedChangeLocksModesUntilRefresh(t *testing.T) {
+	failed := held(9, model.Awake)
+	failed.NativeError = "denied"
+	for _, foreground := range []bool{false, true} {
+		for name, result := range map[string]struct {
+			snapshot model.Snapshot
+			err      error
+		}{
+			"lost reply": {err: context.DeadlineExceeded}, "invalid snapshot": {}, "native error with snapshot": {failed, errors.New("denied")},
+		} {
+			for page := range pageCount {
+				m := fresh()
+				m.foreground = foreground
+				s := m.service.(*fakeService)
+				m, _ = update(m, observed{held(1, model.Auto), true})
+				m = open(t, m, page)
+				s.snapshot, s.err = result.snapshot, result.err
+				m, cmd := update(m, key("w"))
+				m, _ = update(m, cmd())
+				if v := m.View().Content; !m.uncertain || m.busy || m.snapshot.Sequence != 1 || !strings.Contains(v, "Mode changes locked; r refresh") || !strings.Contains(v, "Protection unconfirmed") || !strings.Contains(v, "Last observed: No accepted") || strings.Contains(v, "State not confirmed") {
+					t.Fatal(name, page, "was shown as confirmed or used its snapshot", v)
+				}
+				locked := func(when string) {
+					t.Helper()
+					for _, k := range []string{"w", "t", "a", "s"} {
+						if next, again := update(m, key(k)); again != nil || next.editing || next.busy {
+							t.Fatal(name, page, when, "did not lock", k)
+						}
+					}
+				}
+				locked("unconfirmed change")
+				// A pushed snapshot shows the native failure and does not unlock.
+				m, _ = update(m, observed{failed, true})
+				if v := m.View().Content; !strings.Contains(v, "Native failure: denied") || !strings.Contains(v, "Mode changes locked; r refresh") {
+					t.Fatal(name, page, v)
+				}
+				locked("pushed snapshot")
+				s.err = errors.New("unavailable")
+				m, cmd = update(m, key("r"))
+				m, _ = update(m, cmd())
+				locked("failed refresh")
+				s.snapshot, s.err = held(10, model.Awake), nil
+				m, cmd = update(m, key("r"))
+				m, _ = update(m, cmd())
+				if m.uncertain || m.snapshot.Sequence != 10 || len(s.commands) != 1 {
+					t.Fatal(name, page, "refresh did not unlock, or the change was sent again", s.commands)
+				}
+				if _, cmd = update(m, key("a")); cmd == nil {
+					t.Fatal(name, page, "modes stayed locked after a successful refresh")
+				}
+			}
+		}
+	}
+}
+
+func TestTimerEntryConfirmsOnlyAVisiblePositiveDuration(t *testing.T) {
+	m := fresh()
+	m.width, m.height = 32, 10
+	s := m.service.(*fakeService)
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	refused := func(want string) {
+		t.Helper()
+		draft := m.duration
+		var cmd tea.Cmd
+		if m, cmd = update(m, key("enter")); cmd != nil || !m.editing || m.busy || m.duration != draft || len(s.commands) != 0 || !strings.Contains(m.View().Content, want) {
+			t.Fatalf("draft %q was sent, lost or not explained: %q", draft, m.View().Content)
+		}
+	}
+	m, _ = update(m, key("t"))
+	refused("Use a duration like 15m or 1h")
+	for _, k := range []string{"w", "t", "a", "s", "q", "p", "h", "r", "j", "k"} {
+		var cmd tea.Cmd
+		if m, cmd = update(m, key(k)); cmd != nil || m.quit || m.page != statusPage {
+			t.Fatal("shortcut acted while typing", k)
+		}
+	}
+	if m, _ = update(m, key("tab")); m.page != statusPage || m.duration != "wtasqphrjk" {
+		t.Fatal("typed letters were not kept as text", m.duration)
+	}
+	for _, draft := range []string{"", "0s", "-5m", "15", "1h 5m", "15m\u754c"} {
+		m.duration = ""
+		m, _ = update(m, tea.PasteMsg{Content: draft})
+		refused("Use a duration like 15m or 1h")
+	}
+	m, _ = update(m, key("backspace"))
+	if m.duration != "15m" {
+		t.Fatal("backspace split a character", m.duration)
+	}
+	m, _ = update(m, tea.PasteMsg{Content: "\x1b[2J\n" + strings.Repeat("x", 100)})
+	if len(m.duration) != 64 || strings.ContainsAny(m.duration, "\x1b\n") {
+		t.Fatalf("unbounded or unsafe draft: %q", m.duration)
+	}
+	m, cmd := update(m, key("esc"))
+	if cmd != nil || m.editing || len(s.commands) != 0 {
+		t.Fatal("Esc did not cancel")
+	}
+	m, _ = update(m, key("t"))
+	if m.duration != "" {
+		t.Fatal("a cancelled draft came back", m.duration)
+	}
+	// The end of this draft does not fit in 32 columns.
+	m, _ = update(m, tea.PasteMsg{Content: "1h00m00.000000000s48h"})
+	refused("Resize to see full duration")
+	m, _ = update(m, tea.WindowSizeMsg{Width: 31, Height: 9})
+	if v := m.View().Content; !strings.Contains(v, "Draft kept") {
+		t.Fatal("small terminal does not explain the draft", v)
+	}
+	refused("Draft kept")
+	if m, cmd = update(m, key("q")); cmd != nil || m.quit {
+		t.Fatal("q left a hidden draft")
+	}
+	m, _ = update(m, tea.PasteMsg{Content: "9"})
+	m, _ = update(m, observed{held(2, model.Auto), true})
+	m, _ = update(m, tea.WindowSizeMsg{Width: 37, Height: 10})
+	if v := m.View().Content; !strings.Contains(v, "Stay awake for: 1h00m00.000000000s48h") {
+		t.Fatal("resize or a pushed snapshot changed the draft", v)
+	}
+	m, cmd = update(m, key("enter"))
+	if cmd == nil || m.editing || !m.busy {
+		t.Fatal("complete duration was not accepted")
+	}
+	cmd()
+	if len(s.commands) != 1 || s.commands[0].Mode != model.Awake || s.commands[0].Duration != 49*time.Hour {
+		t.Fatal(s.commands)
+	}
+}
+
+func TestHistoryShowsOnlyItsLatestLoad(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		m := fresh()
+		s := m.service.(*fakeService)
+		m, _ = update(m, observed{held(1, model.Auto), true})
+		s.records = []history.Record{{Operation: "mode", Result: "awake"}}
+		m, load := update(m, key("h"))
+		if load == nil || m.page != historyPage || !strings.Contains(m.View().Content, "History loading") {
+			t.Fatal("History did not open at once", m.View().Content)
+		}
+		if failed {
+			s.err = errors.New("unavailable")
+		}
+		first := load()
+		// Leave History. The first load is still the one request.
+		m, _ = update(m, key("tab"))
+		m, _ = update(m, key("p"))
+		for _, k := range []string{"h", "tab"} {
+			var cmd tea.Cmd
+			if m, cmd = update(m, key(k)); cmd != nil || m.page != probesPage || !m.busy {
+				t.Fatal(k, "started a load or changed the page while busy")
+			}
+		}
+		m, _ = update(m, observed{held(2, model.Auto), true})
+		if !m.busy || s.historyCalls != 1 {
+			t.Fatal("a pushed snapshot ended the load", s.historyCalls)
+		}
+		before := m.View().Content
+		m, _ = update(m, first)
+		if m.busy || m.page != probesPage || len(m.history) != 0 || m.View().Content != before {
+			t.Fatal("a late reply changed the page or its records", m.View().Content)
+		}
+		s.records, s.err = []history.Record{{Operation: "mode", Result: "auto"}}, nil
+		m, load = update(m, key("tab"))
+		if v := m.View().Content; load == nil || m.page != historyPage || !strings.Contains(v, "History loading") || strings.Contains(v, "mode awake") {
+			t.Fatal("the next entry did not start a new load", v)
+		}
+		m, _ = update(m, load())
+		if v := m.View().Content; s.historyCalls != 2 || !strings.Contains(v, "mode auto") || strings.Contains(v, "mode awake") || strings.Contains(v, "History loading") {
+			t.Fatal("History does not show only its latest load", v)
+		}
+	}
 	m := fresh()
 	s := m.service.(*fakeService)
-	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 1, Mode: model.Auto}, true})
-	for _, k := range []string{"w", "a", "s", "t", "p", "h", "enter", "esc", "tab"} {
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	for _, step := range []struct {
+		err     error
+		records []history.Record
+		want    string
+	}{
+		{errors.New("unavailable"), nil, "History unavailable; h retry"}, {nil, nil, "History empty"},
+		{nil, []history.Record{{Operation: "hold", Result: "released"}}, "hold released"}, {errors.New("unavailable"), nil, "History unavailable; h retry"},
+	} {
+		s.err, s.records = step.err, step.records
 		var cmd tea.Cmd
-		if m, cmd = update(m, key(k)); cmd != nil || m.quit || m.busy {
-			t.Fatal("undocumented key acted", k)
+		m, cmd = update(m, key("h"))
+		if v := m.View().Content; !strings.Contains(v, "History loading") || strings.Contains(v, "hold released") {
+			t.Fatal("old records stayed visible", v)
+		}
+		m, _ = update(m, cmd())
+		m, _ = update(m, reply{snapshot: held(2, model.Awake)})
+		m, _ = update(m, reply{snapshot: held(3, model.Awake), refresh: true})
+		m, _ = update(m, reply{err: errors.New("lost")})
+		if v := m.View().Content; !strings.Contains(v, step.want) || strings.Contains(v, "History loading") || step.err != nil && strings.Contains(v, "History empty") {
+			t.Fatalf("History state is not %q: %q", step.want, v)
 		}
 	}
-	m, cmd := update(m, tea.PasteMsg{Content: "w1h"})
-	if cmd != nil || len(s.commands) != 0 || s.snapshotCalls.Load() != 0 {
-		t.Fatal("read-only screen sent a request", s.commands, s.snapshotCalls.Load())
+	m = open(t, fresh(), historyPage)
+	if m, _ = update(m, historyReply{}); m.historyState != "failed" {
+		t.Fatal("an invalid History reply was accepted")
 	}
-	for _, hidden := range []string{"stay awake", "timed", "allow sleep", "Probes", "History", "Configuration"} {
-		if strings.Contains(m.View().Content, hidden) {
-			t.Fatalf("screen shows a control it does not have: %q in %q", hidden, m.View().Content)
+}
+
+func TestProbesAndHistoryScrollUntrustedRows(t *testing.T) {
+	hostile := "bad\x1b]52;c;secret\a\n\r\u009b\u202etext\u754c"
+	m := fresh()
+	s := m.service.(*fakeService)
+	snapshot := held(1, model.Auto)
+	snapshot.Probes = nil
+	for range 20 {
+		snapshot.Probes = append(snapshot.Probes, model.ProbeStatus{ID: hostile, State: model.State(hostile), ErrorCode: hostile})
+		s.records = append(s.records, history.Record{Operation: hostile, Result: hostile, ProbeID: hostile, DurationMS: 8})
+	}
+	snapshot.Probes[19].ID, s.records[0].StatusCode, s.records[0].DurationMS = "last-probe", 503, 125
+	m, _ = update(m, observed{snapshot, true})
+	for page, last := range map[int]string{probesPage: "last-probe", historyPage: "125 ms | HTTP 503"} {
+		m = open(t, m, page)
+		m, _ = update(m, tea.WindowSizeMsg{Width: 32, Height: 10 + page})
+		for range 60 {
+			lines := strings.Split(m.View().Content, "\n")
+			if text := strings.Join(lines, ""); len(lines) > m.height || strings.ContainsAny(text, "\x1b\a\r\u009b\u202e") || strings.Contains(text, "HTTP 0") {
+				t.Fatalf("%q", lines)
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > 32 {
+					t.Fatalf("line is wider than the terminal: %q", line)
+				}
+			}
+			m, _ = update(m, key("down"))
 		}
+		if v := m.View().Content; !strings.Contains(v, last) {
+			t.Fatalf("scrolling did not reach %q: %q", last, v)
+		}
+	}
+	// A shorter probe list keeps its last row in view.
+	m = open(t, m, probesPage)
+	m.offset = 19
+	snapshot.Sequence, snapshot.Probes = 2, snapshot.Probes[18:]
+	if m, _ = update(m, observed{snapshot, true}); !strings.Contains(m.View().Content, "last-probe") {
+		t.Fatal("a shorter list hid every row", m.View().Content)
 	}
 }
 
@@ -156,7 +478,7 @@ func TestRefreshConfirmsOnlyCurrentState(t *testing.T) {
 	}
 	accepted := model.Snapshot{SchemaVersion: 1, Sequence: 5, Mode: model.Awake, NativeRequestActive: true, NativeRequestAccepted: true, Hold: model.Hold{Requested: true, OSAccepted: true}}
 	m, _ = update(m, observed{accepted, true})
-	if v := m.View().Content; !m.uncertain || strings.Count(v, "State not confirmed; r refresh") != 1 || !strings.Contains(v, "Last observed: OS accepted") || !strings.Contains(v, "Selected: awake") || !strings.Contains(v, "Protection unconfirmed") || strings.Contains(v, "Keeping awake") {
+	if v := m.View().Content; !m.uncertain || strings.Count(v, "Mode changes locked; r refresh") != 1 || !strings.Contains(v, "Last observed: OS accepted") || !strings.Contains(v, "Selected: awake") || !strings.Contains(v, "Protection unconfirmed") || strings.Contains(v, "Keeping awake") {
 		t.Fatal("a stream update hid the unconfirmed refresh or the last observation", v)
 	}
 	for name, r := range map[string]reply{
@@ -182,34 +504,54 @@ func TestRefreshConfirmsOnlyCurrentState(t *testing.T) {
 func TestMinimumLayoutKeepsRequiredLines(t *testing.T) {
 	deadline := time.Now().Add(time.Hour)
 	long := strings.Repeat("reason ", 40)
+	rows := [][2]string{{"detail one", "detail two"}, {"probe-one: unknown", "probe-two: unknown"}, {"probe ok work", "  7 ms | HTTP 200"}}
 	for _, foreground := range []bool{false, true} {
-		m := fresh()
-		m.width, m.height, m.foreground = 32, 10, foreground
-		m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 2, Mode: model.AllowSleep, Deadline: &deadline, RemainingMS: 3599001,
-			NativeError: long, ConfigurationError: long, Reason: long, Limitations: []string{"detail one", "detail two", "detail three"}}, true})
-		m, _ = update(m, reply{err: errors.New("lost"), refresh: true})
-		lines := strings.Split(m.View().Content, "\n")
-		exit := map[bool]string{false: "q detach", true: "q stop/release"}[foreground]
-		for i, want := range []string{"SnooZap | Protection unconfirmed", "Native failure: reason", "Configuration: reason", "Selected: allow-sleep | 60m", "State not confirmed; r refresh"} {
-			if !strings.HasPrefix(lines[i], want) {
-				t.Fatalf("line %d is %q, not %q: %q", i, lines[i], want, lines)
+		for page := range pageCount {
+			m := fresh()
+			s := m.service.(*fakeService)
+			s.records = []history.Record{{Operation: "probe", Result: "ok", ProbeID: "work", DurationMS: 7, StatusCode: 200}}
+			m.width, m.height, m.foreground = 32, 10, foreground
+			m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 2, Mode: model.AllowSleep, Deadline: &deadline, RemainingMS: 3599001,
+				NativeError: long, ConfigurationError: long, Reason: long, Limitations: []string{"detail one", "detail two", "detail three"},
+				Probes: []model.ProbeStatus{{ID: "probe-one", State: model.Unknown}, {ID: "probe-two", State: model.Unknown}}}, true})
+			m = open(t, m, page)
+			m, _ = update(m, reply{err: errors.New("lost")})
+			lines := strings.Split(m.View().Content, "\n")
+			exit := map[bool]string{false: "q detach", true: "q stop/release"}[foreground]
+			if len(lines) != 10 {
+				t.Fatalf("%d rows: %q", len(lines), lines)
+			}
+			for i, want := range []string{"SnooZap | Protection unconfirmed", "Native failure: reason", "Configuration: reason", "Selected: allow-sleep | 60m", "Mode changes locked; r refresh", "",
+				"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit, "p/h/Tab view | r refresh"} {
+				if !strings.HasPrefix(lines[i], want) {
+					t.Fatalf("page %d line %d is %q, not %q: %q", page, i, lines[i], want, lines)
+				}
+				if ansi.StringWidth(lines[i]) > 32 {
+					t.Fatalf("line is wider than the terminal: %q", lines[i])
+				}
+			}
+			if !strings.Contains(lines[5], rows[page][0]) {
+				t.Fatalf("page %d lost its detail row: %q", page, lines)
+			}
+			if m, _ = update(m, key("down")); !strings.Contains(strings.Split(m.View().Content, "\n")[5], rows[page][1]) {
+				t.Fatal("scrolling did not show the next detail", m.View().Content)
 			}
 		}
-		if len(lines) != 10 || !strings.HasPrefix(lines[9], exit+" | r refresh") || lines[8] != "detail one" {
-			t.Fatalf("minimum layout lost its exit key, refresh key or detail row: %q", lines)
-		}
-		for _, line := range lines {
-			if ansi.StringWidth(line) > 32 {
-				t.Fatalf("line is wider than the terminal: %q", line)
-			}
-		}
-		m, _ = update(m, key("down"))
-		if v := m.View().Content; !strings.Contains(v, "detail two") || strings.Contains(v, "detail one") {
-			t.Fatal("scrolling did not show the next detail", v)
+	}
+	// Timer entry keeps both failures, its own error, the draft and its keys.
+	m := fresh()
+	m.width, m.height = 32, 10
+	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, NativeError: long, ConfigurationError: long, Mode: model.Auto, Limitations: []string{"detail"}}, true})
+	m, _ = update(m, key("t"))
+	m, _ = update(m, key("x"))
+	m, _ = update(m, key("enter"))
+	for _, want := range []string{"Native failure: ", "Configuration: ", "Selected: auto", "Use a duration like 15m or 1h", "Stay awake for: x", "Enter confirms | Esc cancels"} {
+		if v := m.View().Content; !strings.Contains(v, want) {
+			t.Errorf("timer entry hides %q: %q", want, v)
 		}
 	}
 	// Without failures the same size leaves room for the explanation.
-	m := fresh()
+	m = fresh()
 	m.width, m.height = 32, 10
 	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Mode: model.Auto, Activity: model.Inactive, Reason: "idle", Limitations: []string{"detail one"}}, true})
 	if v := m.View().Content; !strings.Contains(v, "idle") || !strings.Contains(v, "detail one") || strings.Contains(v, "Native failure") || strings.Contains(v, "Configuration") {
@@ -271,7 +613,8 @@ func TestFixedLabelsFitTheMinimumWidth(t *testing.T) {
 	if v := m.View().Content; !strings.HasPrefix(v, "SnooZap | Owner unavailable\n") || !strings.Contains(v, "Protection is unconfirmed") {
 		t.Fatal(v)
 	}
-	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "State not confirmed; r refresh", "q stop/release | r refresh", "q detach | r refresh | up/down", "Resize to at least 32x10", "Status / limitations"} {
+	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "Mode changes locked; r refresh", "s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | q stop/release", "p/h/Tab view | r refresh", "Enter confirms | Esc cancels",
+		"Use a duration like 15m or 1h", "Resize to see full duration", "Resize to at least 32x10", "Resize to continue timer entry", "Status / limitations", "History unavailable; h retry"} {
 		if w := ansi.StringWidth(label); w > 32 {
 			t.Errorf("%q needs %d cells", label, w)
 		}
