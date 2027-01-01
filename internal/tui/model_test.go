@@ -1,0 +1,1271 @@
+package tui
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+	"github.com/omry/snoozap/internal/config"
+	"github.com/omry/snoozap/internal/engine"
+	"github.com/omry/snoozap/internal/history"
+	"github.com/omry/snoozap/internal/model"
+)
+
+type fakeService struct {
+	model.Service
+	snapshot      model.Snapshot
+	commands      []model.Command
+	err           error
+	closeErr      error
+	closed        atomic.Int32
+	snapshotCalls atomic.Int32
+	ready         chan struct{}
+	updates       chan model.Snapshot
+	closedCh      chan struct{}
+	closedOnce    sync.Once
+}
+
+func (s *fakeService) Snapshot(context.Context) (model.Snapshot, error) {
+	s.snapshotCalls.Add(1)
+	return s.snapshot, s.err
+}
+func (s *fakeService) Execute(_ context.Context, c model.Command) (model.Snapshot, error) {
+	s.commands = append(s.commands, c)
+	return s.snapshot, s.err
+}
+func (s *fakeService) History(context.Context) (history.Snapshot, error) {
+	return history.Snapshot{SchemaVersion: 1}, s.err
+}
+func (s *fakeService) Close(ctx context.Context) error {
+	s.closed.Add(1)
+	err := s.closeErr
+	if s.Service != nil {
+		err = errors.Join(err, s.Service.Close(ctx))
+	}
+	if s.closedCh != nil {
+		s.closedOnce.Do(func() { close(s.closedCh) })
+	}
+	return err
+}
+func (s *fakeService) Subscribe(context.Context) (<-chan model.Snapshot, error) {
+	if s.ready != nil {
+		close(s.ready)
+	}
+	return s.updates, s.err
+}
+func fresh() screen {
+	return screen{ctx: context.Background(), service: &fakeService{snapshot: model.Snapshot{SchemaVersion: 1, Sequence: 1}}, stop: func() {}, width: 100, height: 24}
+}
+func update(m screen, msg tea.Msg) (screen, tea.Cmd) {
+	result, cmd := m.Update(msg)
+	return result.(screen), cmd
+}
+func key(s string) tea.KeyPressMsg {
+	k := tea.Key{Text: s}
+	if len(s) == 1 {
+		k.Code = rune(s[0])
+	} else {
+		k.Code = map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "backspace": tea.KeyBackspace, "tab": tea.KeyTab, "up": tea.KeyUp, "down": tea.KeyDown}[s]
+		k.Text = ""
+	}
+	return tea.KeyPressMsg(k)
+}
+
+func TestObservedProtectionAndSharedSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		s      model.Snapshot
+		want   string
+		reject bool
+	}{
+		{"unaccepted", model.Snapshot{SchemaVersion: 1, DesiredHold: true, Hold: model.Hold{Requested: true}}, "Protection unconfirmed", true},
+		{"failed", model.Snapshot{SchemaVersion: 1, NativeError: "denied", Mode: model.Awake}, "Sleep prevention failed", true},
+		{"battery", model.Snapshot{SchemaVersion: 1, Battery: model.Battery{Blocked: true, Reason: "cutoff"}}, "Sleep prevention paused", true},
+		{"unknown", model.Snapshot{SchemaVersion: 1, Activity: model.Unknown, Mode: model.Auto}, "Activity unconfirmed", true},
+		{"accepted", model.Snapshot{SchemaVersion: 1, NativeRequestActive: true, NativeRequestAccepted: true, Hold: model.Hold{Requested: true, OSAccepted: true}}, "Keeping awake", false},
+		{"allow", model.Snapshot{SchemaVersion: 1, Mode: model.AllowSleep}, "Normal sleep allowed", true},
+		{"release failed", model.Snapshot{SchemaVersion: 1, Mode: model.AllowSleep, NativeRequestActive: true, NativeError: "denied"}, "Earlier request is still active", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := fresh()
+			m, _ = update(m, observed{tc.s, true})
+			v := m.View().Content
+			if !strings.Contains(v, tc.want) || tc.reject && strings.Contains(v, "Keeping awake") {
+				t.Fatal(v)
+			}
+		})
+	}
+	m := fresh()
+	deadline := time.Now().Add(time.Minute)
+	s := model.Snapshot{SchemaVersion: 1, Sequence: 4, Mode: model.Awake, Deadline: &deadline, RemainingMS: 61000, Reason: "manual", Probes: []model.ProbeStatus{{ID: "one", State: model.Unknown}}}
+	m, _ = update(m, observed{s, true})
+	if m.snapshot.Sequence != 4 || m.snapshot.Probes[0].State != model.Unknown || !strings.Contains(m.View().Content, "1m 01s remaining; then Auto") {
+		t.Fatal(m.View().Content)
+	}
+	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 3, Mode: model.Auto}, true})
+	if m.snapshot.Mode != model.Awake {
+		t.Fatal("stale observation replaced state")
+	}
+}
+
+// A key must never reach the owner as a mode, timer or History request.
+func TestScreenIsReadOnlyAndShowsOnlyItsControls(t *testing.T) {
+	m := fresh()
+	s := m.service.(*fakeService)
+	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 1, Mode: model.Auto}, true})
+	for _, k := range []string{"w", "a", "s", "t", "p", "h", "enter", "esc", "tab"} {
+		var cmd tea.Cmd
+		if m, cmd = update(m, key(k)); cmd != nil || m.quit || m.busy {
+			t.Fatal("undocumented key acted", k)
+		}
+	}
+	m, cmd := update(m, tea.PasteMsg{Content: "w1h"})
+	if cmd != nil || len(s.commands) != 0 || s.snapshotCalls.Load() != 0 {
+		t.Fatal("read-only screen sent a request", s.commands, s.snapshotCalls.Load())
+	}
+	for _, hidden := range []string{"stay awake", "timed", "allow sleep", "Probes", "History", "Configuration"} {
+		if strings.Contains(m.View().Content, hidden) {
+			t.Fatalf("screen shows a control it does not have: %q in %q", hidden, m.View().Content)
+		}
+	}
+}
+
+func TestRefreshConfirmsOnlyCurrentState(t *testing.T) {
+	m := fresh()
+	s := m.service.(*fakeService)
+	s.err = context.DeadlineExceeded
+	m, cmd := update(m, key("r"))
+	if cmd == nil || !m.busy {
+		t.Fatal("refresh was not sent")
+	}
+	if _, again := update(m, key("r")); again != nil {
+		t.Fatal("a second refresh was sent while one was pending")
+	}
+	m, _ = update(m, cmd())
+	if v := m.View().Content; !strings.Contains(v, "No owner observation yet") || strings.Contains(v, "Last observed") || !strings.Contains(v, "Mode unavailable") || strings.Contains(v, "Selected: ") {
+		t.Fatal("failed first refresh claimed an owner observation", v)
+	}
+	accepted := model.Snapshot{SchemaVersion: 1, Sequence: 5, Mode: model.Awake, NativeRequestActive: true, NativeRequestAccepted: true, Hold: model.Hold{Requested: true, OSAccepted: true}}
+	m, _ = update(m, observed{accepted, true})
+	if v := m.View().Content; !m.uncertain || strings.Count(v, "State not confirmed; r refresh") != 1 || !strings.Contains(v, "Last observed: OS accepted") || !strings.Contains(v, "Selected: awake") || !strings.Contains(v, "Protection unconfirmed") || strings.Contains(v, "Keeping awake") {
+		t.Fatal("a stream update hid the unconfirmed refresh or the last observation", v)
+	}
+	for name, r := range map[string]reply{
+		"invalid": {refresh: true},
+		"stale":   {snapshot: model.Snapshot{SchemaVersion: 1, Sequence: 4, Mode: model.Auto}, refresh: true},
+	} {
+		if m, _ = update(m, r); !m.uncertain || m.snapshot.Sequence != 5 || m.snapshot.Mode != model.Awake {
+			t.Fatal(name, "refresh was accepted")
+		}
+	}
+	accepted.Sequence = 6
+	s.snapshot, s.err = accepted, nil
+	m, cmd = update(m, key("r"))
+	m, _ = update(m, cmd())
+	if v := m.View().Content; m.uncertain || m.busy || m.snapshot.Sequence != 6 || !strings.Contains(v, "Observed state refreshed") || !strings.Contains(v, "Keeping awake") || strings.Contains(v, "not confirmed") {
+		t.Fatal("later refresh did not confirm the state", v)
+	}
+	if s.snapshotCalls.Load() != 2 || len(s.commands) != 0 {
+		t.Fatal("refresh was replayed or sent a command", s.snapshotCalls.Load(), s.commands)
+	}
+}
+
+func TestMinimumLayoutKeepsRequiredLines(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	long := strings.Repeat("reason ", 40)
+	for _, foreground := range []bool{false, true} {
+		m := fresh()
+		m.width, m.height, m.foreground = 32, 10, foreground
+		m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 2, Mode: model.AllowSleep, Deadline: &deadline, RemainingMS: 3599001,
+			NativeError: long, ConfigurationError: long, Reason: long, Limitations: []string{"detail one", "detail two", "detail three"}}, true})
+		m, _ = update(m, reply{err: errors.New("lost"), refresh: true})
+		lines := strings.Split(m.View().Content, "\n")
+		exit := map[bool]string{false: "q detach", true: "q stop/release"}[foreground]
+		for i, want := range []string{"SnooZap | Protection unconfirmed", "Native failure: reason", "Configuration: reason", "Selected: allow-sleep | 60m", "State not confirmed; r refresh"} {
+			if !strings.HasPrefix(lines[i], want) {
+				t.Fatalf("line %d is %q, not %q: %q", i, lines[i], want, lines)
+			}
+		}
+		if len(lines) != 10 || !strings.HasPrefix(lines[9], exit+" | r refresh") || lines[8] != "detail one" {
+			t.Fatalf("minimum layout lost its exit key, refresh key or detail row: %q", lines)
+		}
+		for _, line := range lines {
+			if ansi.StringWidth(line) > 32 {
+				t.Fatalf("line is wider than the terminal: %q", line)
+			}
+		}
+		m, _ = update(m, key("down"))
+		if v := m.View().Content; !strings.Contains(v, "detail two") || strings.Contains(v, "detail one") {
+			t.Fatal("scrolling did not show the next detail", v)
+		}
+	}
+	// Without failures the same size leaves room for the explanation.
+	m := fresh()
+	m.width, m.height = 32, 10
+	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Mode: model.Auto, Activity: model.Inactive, Reason: "idle", Limitations: []string{"detail one"}}, true})
+	if v := m.View().Content; !strings.Contains(v, "idle") || !strings.Contains(v, "detail one") || strings.Contains(v, "Native failure") || strings.Contains(v, "Configuration") {
+		t.Fatal(v)
+	}
+}
+
+func TestRemainingTimeUsesTheWidthThatFits(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		ms          int64
+		full, short string
+	}{
+		{0, "0m 00s", "0m"}, {-5, "0m 00s", "0m"}, {1, "0m 01s", "1m"}, {59000, "0m 59s", "1m"}, {60001, "1m 01s", "2m"}, {61000, "1m 01s", "2m"},
+		{5999940000, "99999m 00s", "99999m"}, {6000000000, "100000m 00s", ">99999m"},
+	} {
+		for _, mode := range []model.Mode{model.Awake, model.AllowSleep} {
+			m := fresh()
+			m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Mode: mode, Deadline: &deadline, RemainingMS: tc.ms}, true})
+			full := "Selected: " + string(mode) + " | " + tc.full + " remaining; then Auto"
+			for width, want := range map[int]string{len(full): full, len(full) - 1: "Selected: " + string(mode) + " | " + tc.short, 32: "Selected: " + string(mode) + " | " + tc.short} {
+				m, _ = update(m, tea.WindowSizeMsg{Width: width, Height: 10})
+				if line := strings.Split(m.View().Content, "\n")[1]; line != want {
+					t.Errorf("%d ms at %d columns is %q, not %q", tc.ms, width, line, want)
+				}
+			}
+		}
+	}
+	m := fresh()
+	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Mode: model.Awake, RemainingMS: 5000}, true})
+	if v := m.View().Content; strings.Contains(v, "remaining") {
+		t.Fatal("a mode without a deadline shows remaining time", v)
+	}
+}
+
+func TestFixedLabelsFitTheMinimumWidth(t *testing.T) {
+	for title, s := range map[string]model.Snapshot{
+		"SnooZap | Keeping awake":          {NativeRequestActive: true, NativeRequestAccepted: true, Hold: model.Hold{Requested: true, OSAccepted: true}},
+		"SnooZap | Protection unconfirmed": {DesiredHold: true},
+		"SnooZap | Activity unconfirmed":   {Activity: model.Unknown, Mode: model.Auto},
+		"SnooZap | Normal sleep allowed":   {Mode: model.AllowSleep},
+		"Sleep prevention failed":          {NativeError: "denied"},
+		"Sleep prevention paused":          {Battery: model.Battery{Blocked: true}},
+	} {
+		s.SchemaVersion = 1
+		m := fresh()
+		m.width, m.height = 32, 10
+		m, _ = update(m, observed{s, true})
+		if line := strings.Split(m.View().Content, "\n")[0]; line != title || ansi.StringWidth(line) > 32 {
+			t.Errorf("heading at 32 columns is %q, not %q", line, title)
+		}
+		m.width = 33
+		if line := strings.Split(m.View().Content, "\n")[0]; !strings.HasPrefix(line, "SnooZap | ") {
+			t.Errorf("heading that fits lost its prefix: %q", line)
+		}
+	}
+	m := fresh()
+	m.width, m.height = 32, 10
+	if v := m.View().Content; !strings.HasPrefix(v, "SnooZap | Owner unavailable\n") || !strings.Contains(v, "Protection is unconfirmed") {
+		t.Fatal(v)
+	}
+	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "State not confirmed; r refresh", "q stop/release | r refresh", "q detach | r refresh | up/down", "Resize to at least 32x10", "Status / limitations"} {
+		if w := ansi.StringWidth(label); w > 32 {
+			t.Errorf("%q needs %d cells", label, w)
+		}
+	}
+}
+
+func TestViewportScrollResizeAndUntrustedText(t *testing.T) {
+	m := fresh()
+	hostile := "bad\x1b]52;c;secret\a\n\r\u009b\u202etext\u754c\u754c"
+	s := model.Snapshot{SchemaVersion: 1, Mode: model.Mode("auto\x1b[2J"), Activity: model.State(hostile), Reason: hostile, NativeError: hostile, ConfigurationError: hostile, Battery: model.Battery{Source: hostile, Reason: hostile, Blocked: true}}
+	for range 50 {
+		s.Limitations = append(s.Limitations, hostile)
+	}
+	m, _ = update(m, observed{s, true})
+	m, _ = update(m, key("up"))
+	if m.offset != 0 {
+		t.Fatal("scrolled above the first line", m.offset)
+	}
+	for range 60 {
+		m, _ = update(m, key("down"))
+	}
+	if m.offset != 49 {
+		t.Fatal("scrolled past the last line", m.offset)
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 200, Height: 60}, {Width: 40, Height: 12}, {Width: 33, Height: 10}, {Width: 10, Height: 2}, {Width: 0, Height: 0}} {
+		m, _ = update(m, size)
+		if m.offset != 0 {
+			t.Fatal("resize did not reset the viewport")
+		}
+		v := m.View().Content
+		lines := strings.Split(v, "\n")
+		if len(lines) > max(1, size.Height) || strings.ContainsAny(v, "\x1b\a\r\u009b\u202e") {
+			t.Fatalf("%v: %q", size, v)
+		}
+		for _, line := range lines {
+			if ansi.StringWidth(line) > max(1, size.Width) {
+				t.Fatalf("%v: %q", size, line)
+			}
+		}
+	}
+}
+
+func TestTerminalRestoreErrorJoinsSessionResult(t *testing.T) {
+	prior := errors.New("owner cleanup failed")
+	state := &term.State{}
+	if err := restoreTerminal(nil, ^uintptr(0), state); err == nil {
+		t.Fatal("invalid terminal restore was reported as successful")
+	}
+	err := restoreTerminal(prior, ^uintptr(0), state)
+	if !errors.Is(err, prior) || err.Error() == prior.Error() {
+		t.Fatal("terminal restore failure was not joined with the session result", err)
+	}
+}
+
+func TestSmallViewportKeepsAdvertisedQuitAvailable(t *testing.T) {
+	m := fresh()
+	m.width, m.height, m.foreground = 30, 8, true
+	if !strings.Contains(m.View().Content, "q stop/release") {
+		t.Fatal("small-screen hint does not explain foreground exit", m.View().Content)
+	}
+	m, cmd := update(m, key("q"))
+	if cmd == nil || !m.quit {
+		t.Fatal("advertised small-screen quit was ignored", cmd, m)
+	}
+}
+
+func TestTerminalSizePollNotifiesRendererOnlyWhenSizeChanges(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := fresh()
+	m.ctx = ctx
+	m.offset = 2
+	m.size = func() (int, int, error) { return 30, 8, nil }
+	probe := m.pollSize()()
+	if _, ok := probe.(sizeCheck); !ok {
+		t.Fatalf("size poll returned %T", probe)
+	}
+	_, cmd := update(m, probe)
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("changed size did not notify Bubble Tea renderer: %T", batch)
+	}
+	var resize tea.WindowSizeMsg
+	foundResize := false
+	for _, next := range batch {
+		if msg, ok := next().(tea.WindowSizeMsg); ok {
+			resize, foundResize = msg, true
+		}
+	}
+	if !foundResize {
+		t.Fatal("size poll did not emit tea.WindowSizeMsg")
+	}
+	m, _ = update(m, resize)
+	if m.width != 30 || m.height != 8 || m.offset != 0 {
+		t.Fatal("resize was not applied to the viewport", m.width, m.height, m.offset)
+	}
+	_, next := update(m, sizeCheck{width: 30, height: 8})
+	if msg := next(); msg == nil {
+		t.Fatal("unchanged size stopped polling")
+	} else if _, ok := msg.(tea.WindowSizeMsg); ok {
+		t.Fatal("unchanged size emitted a renderer resize")
+	}
+	cancel()
+	if msg := m.pollSize()(); msg != nil {
+		t.Fatal("size polling continued after session cancellation", msg)
+	}
+}
+
+type nativePower struct {
+	closed atomic.Bool
+	active atomic.Bool
+}
+
+func knownAC(context.Context) (model.Battery, error) {
+	return model.Battery{Known: true, Source: "ac"}, nil
+}
+
+func assertHoldActive(t *testing.T, snapshot model.Snapshot, p *nativePower) {
+	t.Helper()
+	if !p.active.Load() || !snapshot.NativeRequestActive || !snapshot.NativeRequestAccepted || !snapshot.Hold.Requested || !snapshot.Hold.OSAccepted {
+		t.Fatal("test fixture did not establish an accepted active hold", snapshot, p.active.Load())
+	}
+}
+
+func acceptedOwner(t *testing.T, command model.Command, save ...func(config.Config) error) (*engine.Engine, *nativePower, model.Snapshot) {
+	t.Helper()
+	opts := engine.Options{Configuration: config.Empty(), ReadPower: knownAC}
+	if len(save) > 0 {
+		opts.Save = save[0]
+	}
+	p := &nativePower{}
+	e := engine.New(context.Background(), p, nil, "", opts)
+	s, err := e.Execute(context.Background(), command)
+	if err != nil {
+		_ = e.Close(context.Background())
+		t.Fatal("could not establish accepted owner", err)
+	}
+	assertHoldActive(t, s, p)
+	return e, p, s
+}
+
+func (p *nativePower) SetRequired(_ context.Context, on bool) error { p.active.Store(on); return nil }
+func (p *nativePower) Close() error                                 { p.closed.Store(true); p.active.Store(false); return nil }
+
+type detached struct {
+	model.Service
+	closed atomic.Int32
+}
+
+func (s *detached) Close(context.Context) error { s.closed.Add(1); return nil }
+
+type notifyWriter struct {
+	mu          sync.Mutex
+	written     []byte
+	blockOn     []byte
+	ready       chan struct{}
+	blocked     chan struct{}
+	finished    chan struct{}
+	once        sync.Once
+	blockedOnce sync.Once
+	finishOnce  sync.Once
+	blockMin    int
+	blockAfter  int32
+	calls       atomic.Int32
+	err         error
+	errOn       []byte
+	block       <-chan struct{}
+}
+
+func (w *notifyWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	w.written = append(w.written, b...)
+	w.mu.Unlock()
+	calls := w.calls.Add(1)
+	block := w.block != nil && len(b) >= w.blockMin && ((len(w.blockOn) > 0 && bytes.Contains(b, w.blockOn)) || (len(w.blockOn) == 0 && (w.blockAfter == 0 || calls >= w.blockAfter)))
+	if block || w.block == nil {
+		w.once.Do(func() { close(w.ready) })
+	}
+	if block {
+		if w.blocked != nil {
+			w.blockedOnce.Do(func() { close(w.blocked) })
+		}
+		if w.finished != nil {
+			defer w.finishOnce.Do(func() { close(w.finished) })
+		}
+		<-w.block
+	}
+	if w.err != nil && (len(w.errOn) == 0 || bytes.Contains(b, w.errOn)) {
+		return 0, w.err
+	}
+	return len(b), nil
+}
+
+func (w *notifyWriter) output() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.written...)
+}
+
+func TestTerminalIOOutputQueueOverflowFailsSession(t *testing.T) {
+	gate := make(chan struct{})
+	writer := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), block: gate}
+	failures := make(chan error, 1)
+	output := &terminalIO{
+		writer: writer, output: make(chan terminalOutput, 1), outputStop: make(chan struct{}),
+		outputDone: make(chan struct{}),
+		fail:       func(err error) { failures <- err },
+	}
+	go output.writeOutput()
+	chunk := make([]byte, terminalOutputMaxWrite)
+	if n, err := output.Write(chunk); err != nil || n != len(chunk) {
+		t.Fatal("first queued write failed", n, err)
+	}
+	select {
+	case <-writer.blocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("output worker did not block")
+	}
+	if n, err := output.Write(chunk); err != nil || n != len(chunk) {
+		t.Fatal("bounded queue rejected available capacity", n, err)
+	}
+	if n, err := output.Write([]byte("overflow")); n != 0 || !errors.Is(err, errTerminalOutputQueueFull) {
+		t.Fatal("queue overflow was not reported", n, err)
+	}
+	select {
+	case err := <-failures:
+		if !errors.Is(err, errTerminalOutputQueueFull) {
+			t.Fatal("queue overflow did not use the session failure path", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("queue overflow did not notify failIO")
+	}
+	close(gate)
+	output.finishOutput()
+}
+
+func TestTerminalOutputFailureIsRecordedBeforeAcknowledgment(t *testing.T) {
+	wantErr := errors.New("restore write failed")
+	ack := make(chan error, 1)
+	ackBeforeFailure := false
+	output := &terminalIO{
+		writer: &notifyWriter{ready: make(chan struct{}), err: wantErr},
+		fail: func(err error) {
+			ackBeforeFailure = len(ack) != 0
+			if !errors.Is(err, wantErr) {
+				t.Errorf("failure callback received %v, want original error %v", err, wantErr)
+			}
+		},
+	}
+	if output.writeOutputChunk(terminalOutput{data: []byte("restore"), done: ack}) {
+		t.Fatal("failed terminal write was reported as successful")
+	}
+	if ackBeforeFailure {
+		t.Fatal("write failure was acknowledged before fail recorded it")
+	}
+	if err := <-ack; !errors.Is(err, wantErr) {
+		t.Fatalf("acknowledgment lost original write error: %v", err)
+	}
+}
+
+func TestRunReportsRestoreOnlyOutputFailureAfterOwnerRelease(t *testing.T) {
+	wantErr := errors.New("restore write failed")
+	e, p, _ := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake})
+	defer e.Close(context.Background())
+	service := &fakeService{closedCh: make(chan struct{}), ready: make(chan struct{}), updates: make(chan model.Snapshot)}
+	service.Service = e
+	in, input := io.Pipe()
+	defer in.Close()
+	defer input.Close()
+	gate := make(chan struct{})
+	close(gate)
+	out := &notifyWriter{
+		ready: make(chan struct{}), blockOn: []byte(ansi.SetModeAltScreenSaveCursor), block: gate,
+		err: wantErr, errOn: []byte(ansi.ResetModeAltScreenSaveCursor),
+	}
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), service, in, out) }()
+	select {
+	case <-out.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("renderer did not write its initial frame")
+	}
+	if !bytes.Contains(out.output(), []byte(ansi.SetModeAltScreenSaveCursor)) {
+		t.Fatal("initial alternate-screen frame was not written successfully")
+	}
+	select {
+	case <-service.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not subscribe")
+	}
+	go func() { _, _ = io.WriteString(input, "q") }()
+	select {
+	case <-service.closedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("q did not release the owner before terminal restoration")
+	}
+	if p.active.Load() {
+		t.Fatal("owner remained active after q")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("Run lost the original restore failure: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not finish after restore failure")
+	}
+	if !p.closed.Load() || p.active.Load() {
+		t.Fatal("restore failure did not leave the owner released", p.closed.Load(), p.active.Load())
+	}
+}
+
+func TestFinishOutputStopsStartingWritesAfterDeadline(t *testing.T) {
+	gate := make(chan struct{})
+	writer := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), block: gate}
+	output := &terminalIO{
+		writer: writer, output: make(chan terminalOutput, 2), outputStop: make(chan struct{}), outputDone: make(chan struct{}),
+		fail: func(error) {},
+	}
+	go output.writeOutput()
+	if _, err := output.Write([]byte("active")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writer.blocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("output worker did not block")
+	}
+	if _, err := output.Write([]byte("queued")); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	output.finishOutput()
+	if time.Since(started) > terminalOutputDrainTime+100*time.Millisecond {
+		t.Fatal("finishOutput exceeded its drain deadline")
+	}
+	close(gate)
+	select {
+	case <-output.outputDone:
+	case <-time.After(time.Second):
+		t.Fatal("output worker did not stop after the active write returned")
+	}
+	if calls := writer.calls.Load(); calls != 1 {
+		t.Fatal("queued terminal output started after the shutdown deadline", calls)
+	}
+}
+
+func TestNormalQuitWritesRendererRestoreBeforeReturning(t *testing.T) {
+	s := &fakeService{snapshot: model.Snapshot{SchemaVersion: 1}, ready: make(chan struct{}), updates: make(chan model.Snapshot)}
+	in, input := io.Pipe()
+	defer in.Close()
+	defer input.Close()
+	out := &notifyWriter{ready: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), s, in, out) }()
+	select {
+	case <-out.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("renderer did not write its initial frame")
+	}
+	select {
+	case <-s.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not subscribe")
+	}
+	go func() { _, _ = io.WriteString(input, "q") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal("normal q returned an error", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("normal q did not finish")
+	}
+	written := out.output()
+	if len(written) == 0 {
+		t.Fatal("renderer wrote no terminal bytes")
+	}
+	position := 0
+	for _, seq := range []string{ansi.ResetModifyOtherKeys, ansi.PopKittyKeyboard(1), ansi.ResetModeAltScreenSaveCursor, ansi.ShowCursor, ansi.ResetModeBracketedPaste} {
+		n := bytes.Index(written[position:], []byte(seq))
+		if n < 0 {
+			t.Errorf("normal q omitted or reordered terminal restore sequence %q", seq)
+			continue
+		}
+		position += n + len(seq)
+	}
+}
+
+func TestQuitRestoresTerminalBeforeReturningOrReportsFailure(t *testing.T) {
+	for _, resume := range []bool{true, false} {
+		t.Run(map[bool]string{true: "drains", false: "reports-stall"}[resume], func(t *testing.T) {
+			e, p, _ := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake})
+			defer e.Close(context.Background())
+			service := &fakeService{closedCh: make(chan struct{}), ready: make(chan struct{}), updates: make(chan model.Snapshot)}
+			service.Service = e
+			in, input := io.Pipe()
+			defer in.Close()
+			defer input.Close()
+			gate := make(chan struct{})
+			out := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), finished: make(chan struct{}), blockOn: []byte(ansi.SetModeAltScreenSaveCursor), block: gate}
+			done := make(chan error, 1)
+			go func() { done <- run(context.Background(), service, in, out) }()
+			select {
+			case <-out.blocked:
+			case <-time.After(3 * time.Second):
+				close(gate)
+				t.Fatalf("alternate-screen write did not block: %q", out.output())
+			}
+			if !bytes.Contains(out.output(), []byte(ansi.SetModeAltScreenSaveCursor)) {
+				close(gate)
+				t.Fatalf("output gate started before alternate screen entry: %q", out.output())
+			}
+			select {
+			case <-service.ready:
+			case <-time.After(3 * time.Second):
+				close(gate)
+				t.Fatal("TUI did not subscribe")
+			}
+			go func() { _, _ = io.WriteString(input, "q") }()
+			select {
+			case <-service.closedCh:
+			case <-time.After(3 * time.Second):
+				close(gate)
+				t.Fatal("q did not release the owner while output was blocked")
+			}
+			if p.active.Load() {
+				close(gate)
+				t.Fatal("owner remained active after q")
+			}
+			if resume {
+				close(gate)
+			}
+			select {
+			case err := <-done:
+				if resume && err != nil {
+					t.Fatal("restored terminal returned an error", err)
+				}
+				if !resume && !errors.Is(err, context.DeadlineExceeded) {
+					close(gate)
+					t.Fatal("stalled terminal was reported as successful", err)
+				}
+				if resume {
+					written := out.output()
+					position := 0
+					for _, seq := range []string{ansi.ResetModifyOtherKeys, ansi.PopKittyKeyboard(1), ansi.ResetModeAltScreenSaveCursor, ansi.ShowCursor, ansi.ResetModeBracketedPaste} {
+						n := bytes.Index(written[position:], []byte(seq))
+						if n < 0 {
+							t.Fatalf("Run returned before ordered terminal restoration %q: %q", seq, written)
+						}
+						position += n + len(seq)
+					}
+				}
+			case <-time.After(3 * time.Second):
+				close(gate)
+				t.Fatal("TUI shutdown did not finish within its bound")
+			}
+			if !resume {
+				close(gate)
+				select {
+				case <-out.finished:
+				case <-time.After(time.Second):
+					t.Fatal("blocked output writer did not return after release")
+				}
+			}
+		})
+	}
+}
+
+func TestSessionCancellationReleasesOwnerDespiteBlockedOutput(t *testing.T) {
+	e, p, _ := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake})
+	defer e.Close(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	release := make(chan struct{})
+	out := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), block: release}
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, e, in, out) }()
+	select {
+	case <-out.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("renderer did not start")
+	}
+	select {
+	case <-out.blocked:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("terminal writer did not block")
+	}
+	cancel()
+	deadline := time.After(3 * time.Second)
+	for !p.closed.Load() {
+		select {
+		case <-deadline:
+			close(release)
+			t.Fatal("terminal blocked native cleanup")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("session did not exit")
+	}
+}
+
+func TestForegroundKeyboardQuitReleasesOwnerDespiteBlockedOutput(t *testing.T) {
+	for _, input := range []string{"q", "\x03"} {
+		t.Run(map[string]string{"q": "q", "\x03": "ctrl-c"}[input], func(t *testing.T) {
+			e, p, before := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake}, func(config.Config) error { return nil })
+			defer e.Close(context.Background())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s := &subscribedService{Service: e, ready: make(chan struct{})}
+			in, writer := io.Pipe()
+			defer in.Close()
+			defer writer.Close()
+			release := make(chan struct{})
+			out := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), finished: make(chan struct{}), blockOn: []byte(ansi.SetModeAltScreenSaveCursor), block: release}
+			done := make(chan error, 1)
+			observedReady := make(chan uint64, 8)
+			filter := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+				if v, ok := msg.(observed); ok && v.ok {
+					select {
+					case observedReady <- v.snapshot.Sequence:
+					default:
+					}
+				}
+				return msg
+			})
+			go func() { done <- run(ctx, s, in, out, filter) }()
+			select {
+			case <-out.ready:
+			case <-time.After(3 * time.Second):
+				t.Fatal("renderer did not block")
+			}
+			select {
+			case <-s.ready:
+			case <-time.After(3 * time.Second):
+				close(release)
+				t.Fatal("TUI did not subscribe")
+			}
+			select {
+			case <-out.blocked:
+			case <-time.After(3 * time.Second):
+				close(release)
+				t.Fatal("terminal writer did not block")
+			}
+			updated, err := e.Execute(context.Background(), model.Command{Operation: "monitor", Monitoring: true})
+			if err != nil || updated.Sequence <= before.Sequence || !p.active.Load() {
+				close(release)
+				t.Fatal("could not enqueue a newer owner snapshot", updated, err)
+			}
+			observedNewer := false
+			deadline := time.After(3 * time.Second)
+			for !observedNewer {
+				select {
+				case sequence := <-observedReady:
+					observedNewer = sequence >= updated.Sequence
+				case <-deadline:
+					close(release)
+					t.Fatal("TUI did not process the distinct newer snapshot after output blocked")
+				}
+			}
+			go func() { _, _ = io.WriteString(writer, input) }()
+			exitDeadline := time.After(3 * time.Second)
+			for !p.closed.Load() {
+				select {
+				case <-exitDeadline:
+					close(release)
+					t.Fatal("keyboard exit waited for blocked terminal output")
+				default:
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if p.active.Load() || ctx.Err() != nil {
+				close(release)
+				t.Fatal("keyboard exit did not release owner independently of parent context", p.active.Load(), ctx.Err())
+			}
+			select {
+			case <-out.finished:
+				close(release)
+				t.Fatal("renderer write unexpectedly resumed before release")
+			default:
+			}
+			close(release)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal("keyboard exit returned error", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("TUI did not finish after output resumed")
+			}
+		})
+	}
+}
+
+func TestSynchronousRendererWriterCannotProcessNewerSnapshotUntilUnblocked(t *testing.T) {
+	e, p, before := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake}, func(config.Config) error { return nil })
+	defer e.Close(context.Background())
+	s := &subscribedService{Service: e, ready: make(chan struct{})}
+	in, input := io.Pipe()
+	defer in.Close()
+	defer input.Close()
+	gate := make(chan struct{})
+	out := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), blockOn: []byte(ansi.SetModeAltScreenSaveCursor), block: gate}
+	observedSeq := make(chan uint64, 8)
+	filter := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		if v, ok := msg.(observed); ok && v.ok {
+			select {
+			case observedSeq <- v.snapshot.Sequence:
+			default:
+			}
+		}
+		return msg
+	})
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), s, in, io.Discard, filter, tea.WithOutput(out)) }()
+	select {
+	case <-out.blocked:
+	case <-time.After(3 * time.Second):
+		close(gate)
+		t.Fatal("synchronous renderer write did not block")
+	}
+	updated, err := e.Execute(context.Background(), model.Command{Operation: "monitor", Monitoring: true})
+	if err != nil || updated.Sequence <= before.Sequence {
+		close(gate)
+		t.Fatal("could not create a distinct newer snapshot", updated, err)
+	}
+	newerSeen := false
+	deadline := time.After(3 * time.Second)
+	for !newerSeen {
+		select {
+		case sequence := <-observedSeq:
+			newerSeen = sequence >= updated.Sequence
+		case <-deadline:
+			close(gate)
+			t.Fatal("distinct newer snapshot was not observed after output blocked")
+		}
+	}
+	go func() { _, _ = io.WriteString(input, "q") }()
+	time.Sleep(100 * time.Millisecond)
+	if !p.active.Load() || p.closed.Load() {
+		close(gate)
+		t.Fatalf("synchronous renderer released the owner before blocked output resumed: active=%t closed=%t writer_calls=%d", p.active.Load(), p.closed.Load(), out.calls.Load())
+	}
+	close(gate)
+	select {
+	case err := <-done:
+		if err != nil || p.active.Load() || !p.closed.Load() {
+			t.Fatal("synchronous control did not release owner after output resumed", err, p.active.Load(), p.closed.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("synchronous control did not exit")
+	}
+}
+
+func TestForegroundOutputFailureReleasesActiveOwner(t *testing.T) {
+	e, p, _ := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake})
+	defer e.Close(context.Background())
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	out := &notifyWriter{ready: make(chan struct{}), err: io.ErrClosedPipe}
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), e, in, out) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.ErrClosedPipe) || !p.closed.Load() || p.active.Load() {
+			t.Fatal("foreground terminal failure lost its cause or retained the hold", err, p.closed.Load(), p.active.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("foreground terminal failure did not release owner")
+	}
+}
+
+type subscribedService struct {
+	model.Service
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (s *subscribedService) Subscribe(ctx context.Context) (<-chan model.Snapshot, error) {
+	updates, err := s.Service.Subscribe(ctx)
+	s.once.Do(func() { close(s.ready) })
+	return updates, err
+}
+
+func TestSessionStreamErrorDoesNotReportBubbleTeaCancellation(t *testing.T) {
+	cleanupErr := errors.New("service cleanup failed")
+	s := &fakeService{err: model.ErrNoInstance, closeErr: cleanupErr}
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	err := run(context.Background(), s, in, io.Discard, tea.WithoutRenderer())
+	if !errors.Is(err, model.ErrNoInstance) || !errors.Is(err, cleanupErr) || strings.Contains(err.Error(), "program was killed") {
+		t.Fatal("stream or cleanup error was obscured by Bubble Tea cancellation", err)
+	}
+}
+
+type panicSubscribeService struct{ *fakeService }
+
+func (s *panicSubscribeService) Subscribe(context.Context) (<-chan model.Snapshot, error) {
+	panic("subscribe panic")
+}
+
+func TestSessionSubscribePanicIsReportedAndClosedOnce(t *testing.T) {
+	s := &panicSubscribeService{fakeService: &fakeService{}}
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	err := run(context.Background(), s, in, io.Discard, tea.WithoutRenderer())
+	if !errors.Is(err, tea.ErrProgramPanic) || s.closed.Load() != 1 {
+		t.Fatal("recovered program panic was hidden or service closed more than once", err, s.closed.Load())
+	}
+}
+
+func TestEveryForegroundExitClosesTheServiceOnce(t *testing.T) {
+	for _, name := range []string{"q", "ctrl+c", "cancelled", "input error", "output error", "panic", "stopped elsewhere", "stopped before the screen"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fake := &fakeService{updates: make(chan model.Snapshot, 1), ready: make(chan struct{})}
+			fake.updates <- model.Snapshot{SchemaVersion: 1, Sequence: 1}
+			var service model.Service = fake
+			ready := fake.ready
+			broken := errors.New("terminal is gone")
+			out := &notifyWriter{ready: make(chan struct{})}
+			switch name {
+			case "output error":
+				out.err = broken
+			case "panic":
+				service = &panicSubscribeService{fakeService: fake}
+				close(ready)
+			case "stopped elsewhere":
+				service = &snapshotErrorService{fakeService: fake, snapshotErr: model.ErrStopped}
+			case "stopped before the screen":
+				fake.err = model.ErrStopped
+			}
+			in, keys := io.Pipe()
+			defer in.Close()
+			defer keys.Close()
+			done := make(chan error, 1)
+			go func() { done <- Run(ctx, service, in, out, true) }()
+			select {
+			case <-ready:
+			case <-time.After(3 * time.Second):
+				t.Fatal("session did not subscribe")
+			}
+			switch name {
+			case "q":
+				go func() { _, _ = io.WriteString(keys, "q") }()
+			case "ctrl+c":
+				go func() { _, _ = io.WriteString(keys, "\x03") }()
+			case "cancelled":
+				cancel()
+			case "input error":
+				_ = keys.CloseWithError(broken)
+			case "stopped elsewhere":
+				close(fake.updates)
+			}
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("session did not exit")
+			}
+			switch name {
+			case "input error", "output error":
+				if !errors.Is(err, broken) {
+					t.Fatal("terminal error was not reported", err)
+				}
+			case "panic":
+				if !errors.Is(err, tea.ErrProgramPanic) {
+					t.Fatal("panic was not reported", err)
+				}
+			default:
+				if err != nil {
+					t.Fatal("clean exit returned an error", err)
+				}
+			}
+			if fake.closed.Load() != 1 {
+				t.Fatal("service was closed", fake.closed.Load(), "times")
+			}
+		})
+	}
+}
+
+func TestCanceledSessionDoesNotClassifyClosedStreamAsDisconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &fakeService{}
+	m := fresh()
+	m.ctx, m.service = ctx, s
+	stops := 0
+	m.stop = func() { stops++ }
+	m, _ = update(m, observed{})
+	if m.err != nil || !m.quit || stops != 1 || s.snapshotCalls.Load() != 0 {
+		t.Fatal("canceled stream was classified as an owner disconnect", m.err, m.quit, stops, s.snapshotCalls.Load())
+	}
+}
+
+type snapshotErrorService struct {
+	*fakeService
+	snapshotErr error
+}
+
+func (s *snapshotErrorService) Snapshot(context.Context) (model.Snapshot, error) {
+	return model.Snapshot{}, s.snapshotErr
+}
+
+func TestAttachedDisconnectKeepsUncertaintyAndUnderlyingError(t *testing.T) {
+	updates := make(chan model.Snapshot)
+	close(updates)
+	s := &snapshotErrorService{
+		fakeService: &fakeService{updates: updates},
+		snapshotErr: model.ErrNoInstance,
+	}
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	err := run(context.Background(), s, in, io.Discard, tea.WithoutRenderer())
+	if !errors.Is(err, model.ErrNoInstance) || !strings.Contains(err.Error(), "protection is unconfirmed") || strings.Contains(err.Error(), "program was killed") {
+		t.Fatal("attached disconnect lost its uncertainty or cause", err)
+	}
+}
+
+func TestForegroundContextCancellationIsCleanAndReleasesOwner(t *testing.T) {
+	e, p, _ := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake})
+	defer e.Close(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &subscribedService{Service: e, ready: make(chan struct{})}
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, s, in, io.Discard, tea.WithoutRenderer()) }()
+	select {
+	case <-s.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not subscribe")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal("foreground cancellation was reported as an error", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not exit after cancellation")
+	}
+	if !p.closed.Load() || p.active.Load() {
+		t.Fatal("foreground cancellation did not release native power")
+	}
+}
+
+func TestForegroundObservedOwnerStopIsClean(t *testing.T) {
+	e, p, _ := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake})
+	defer e.Close(context.Background())
+	s := &subscribedService{Service: e, ready: make(chan struct{})}
+	in, writer := io.Pipe()
+	defer in.Close()
+	defer writer.Close()
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), s, in, io.Discard, tea.WithoutRenderer()) }()
+	select {
+	case <-s.ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not subscribe")
+	}
+	if _, err := e.Execute(context.Background(), model.Command{Operation: "stop"}); err != nil {
+		t.Fatal("owner stop failed", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal("confirmed in-process stop was reported as uncertain", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not exit after owner stop")
+	}
+	if !p.closed.Load() || p.active.Load() {
+		t.Fatal("owner stop did not release native power")
+	}
+}
+
+func TestAttachedQuitAndOutputFailurePreserveOwnerAndTimer(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "quit", true: "output-error"}[fail], func(t *testing.T) {
+			e, p, before := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
+			defer e.Close(context.Background())
+			s := &detached{Service: e}
+			in, w := io.Pipe()
+			defer in.Close()
+			defer w.Close()
+			out := &notifyWriter{ready: make(chan struct{})}
+			if fail {
+				out.err = io.ErrClosedPipe
+			}
+			done := make(chan error, 1)
+			go func() { done <- run(context.Background(), s, in, out) }()
+			select {
+			case <-out.ready:
+			case <-time.After(3 * time.Second):
+				t.Fatal("render not started")
+			}
+			if !fail {
+				time.Sleep(50 * time.Millisecond)
+				go func() { _, _ = w.Write([]byte("q")) }()
+			}
+			select {
+			case err := <-done:
+				if !fail && err != nil {
+					t.Fatal(err)
+				}
+				if fail && !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatal("output failure was not preserved", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("session did not exit")
+			}
+			after, err := e.Snapshot(context.Background())
+			if err != nil || !after.Deadline.Equal(*before.Deadline) || after.Mode != model.Awake || !after.NativeRequestActive || !after.NativeRequestAccepted || !after.Hold.OSAccepted || !p.active.Load() || p.closed.Load() || s.closed.Load() != 1 {
+				t.Fatal("attachment changed owner", after, err, s.closed.Load())
+			}
+		})
+	}
+}
+
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestTerminalIOReadAfterCancellationIsCleanEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	readErr := errors.New("read console input: aborted")
+	failCalled := false
+	reader := &terminalIO{
+		reader: failingReader{err: readErr},
+		ctx:    ctx,
+		fail:   func(error) { failCalled = true },
+	}
+	n, err := reader.Read(make([]byte, 1))
+	if n != 0 || !errors.Is(err, io.EOF) || failCalled {
+		t.Fatal("read error after session cancellation was not normalized", n, err, failCalled)
+	}
+}
+
+func TestTerminalIOReadBeforeCancellationPreservesError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	readErr := errors.New("console read failed")
+	var got error
+	reader := &terminalIO{
+		reader: failingReader{err: readErr},
+		ctx:    ctx,
+		fail:   func(err error) { got = err },
+	}
+	n, err := reader.Read(make([]byte, 1))
+	if n != 0 || !errors.Is(err, readErr) || !errors.Is(got, readErr) {
+		t.Fatal("real input error was not preserved and reported", n, err, got)
+	}
+}
+
+func TestDisconnectAndInvalidSnapshotCloseSession(t *testing.T) {
+	for _, msg := range []tea.Msg{observed{}, observed{snapshot: model.Snapshot{SchemaVersion: 9}, ok: true}, stream{err: model.ErrNoInstance}} {
+		m := fresh()
+		calls := 0
+		m.stop = func() { calls++ }
+		m, cmd := update(m, msg)
+		if cmd == nil || m.err == nil || calls != 1 {
+			t.Fatal("disconnect not terminal")
+		}
+	}
+	s := &fakeService{updates: make(chan model.Snapshot), ready: make(chan struct{})}
+	in, w := io.Pipe()
+	defer in.Close()
+	defer w.Close()
+	done := make(chan error, 1)
+	go func() { done <- run(context.Background(), s, in, io.Discard, tea.WithoutRenderer()) }()
+	<-s.ready
+	close(s.updates)
+	select {
+	case err := <-done:
+		if err == nil || s.closed.Load() != 1 {
+			t.Fatal(err, s.closed.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("disconnect leaked session")
+	}
+}
