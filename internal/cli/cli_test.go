@@ -5,17 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/omry/snoozap/internal/cli"
 	"github.com/omry/snoozap/internal/config"
 	"github.com/omry/snoozap/internal/engine"
 	"github.com/omry/snoozap/internal/model"
+	"github.com/omry/snoozap/internal/tui"
 )
 
 type power struct{ deny bool }
@@ -168,14 +172,171 @@ func TestForegroundConsoleExitsWhenAttachedCallerStopsOwner(t *testing.T) {
 func TestWakeUnavailableDoesNotCreateFutureAuthority(t *testing.T) {
 	e := fixture(t, false)
 	closes := 0
-	for _, args := range [][]string{{"wake", "list"}, {"wake", "send", "remembered-id"}, {"tui"}} {
+	for _, args := range [][]string{{"wake", "list"}, {"wake", "send", "remembered-id"}} {
 		var stderr bytes.Buffer
 		code := cli.Run(context.Background(), args, strings.NewReader(""), io.Discard, &stderr, neverStart(t), func(context.Context) (model.Service, error) { return attached{e, &closes}, nil })
 		if code != 1 || !strings.Contains(stderr.String(), "unavailable") {
 			t.Fatal(code, stderr.String())
 		}
 	}
-	if code := cli.Run(context.Background(), []string{"run", "--tui"}, strings.NewReader(""), io.Discard, io.Discard, neverStart(t)); code != 1 {
-		t.Fatal("unsupported TUI started or silently substituted console", code)
+}
+
+func TestTUIRejectsNonTerminalBeforeStartingOrConnecting(t *testing.T) {
+	for _, args := range [][]string{{"tui"}, {"run", "--tui"}, {"run", "--tui", "--data-dir", t.TempDir()}} {
+		var stderr bytes.Buffer
+		code := cli.Run(context.Background(), args, strings.NewReader("q"), io.Discard, &stderr, neverStart(t), func(context.Context) (model.Service, error) {
+			t.Fatal("non-TTY attempted attachment")
+			return nil, model.ErrUnavailable
+		})
+		if code != 1 || !strings.Contains(stderr.String(), "interactive terminal") {
+			t.Fatal(args, code, stderr.String())
+		}
+	}
+}
+
+type recordedExecutes struct {
+	model.Service
+	operations *[]string
+}
+
+func (s recordedExecutes) Execute(ctx context.Context, c model.Command) (model.Snapshot, error) {
+	*s.operations = append(*s.operations, c.Operation)
+	return s.Service.Execute(ctx, c)
+}
+
+func TestConsoleRefusesTheScreenWithoutACommand(t *testing.T) {
+	var operations []string
+	var out, stderr bytes.Buffer
+	code := cli.Run(context.Background(), []string{"run"}, strings.NewReader("tui\nmonitor on\n"), &out, &stderr, func(context.Context, string) (model.Service, error) {
+		return recordedExecutes{fixture(t, false), &operations}, nil
+	})
+	if code != 1 || !strings.Contains(stderr.String(), "tui is unavailable") || len(operations) != 1 || operations[0] != "monitor" {
+		t.Fatal("console tui sent a command or was not refused", code, operations, stderr.String())
+	}
+}
+
+// observedOwner gives one fixed snapshot to every reader.
+type observedOwner struct {
+	model.Service
+	snapshot model.Snapshot
+}
+
+func (s observedOwner) Snapshot(context.Context) (model.Snapshot, error) { return s.snapshot, nil }
+func (s observedOwner) Subscribe(context.Context) (<-chan model.Snapshot, error) {
+	updates := make(chan model.Snapshot, 1)
+	updates <- s.snapshot
+	return updates, nil
+}
+func (observedOwner) Close(context.Context) error { return nil }
+
+type screenText struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (s *screenText) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.Write(b)
+}
+func (s *screenText) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return ansi.Strip(s.text.String())
+}
+
+// screenOf runs the real terminal session until it has shown the snapshot.
+func screenOf(t *testing.T, s model.Snapshot) string {
+	t.Helper()
+	in, keys := io.Pipe()
+	defer in.Close()
+	defer keys.Close()
+	out := &screenText{}
+	done := make(chan error, 1)
+	go func() { done <- tui.Run(context.Background(), observedOwner{snapshot: s}, in, out, false) }()
+	// The test has no console, so report its size in the input stream. Repeat it:
+	// Bubble Tea's own 0x0 start size can arrive after the first report.
+	go func() {
+		for err := error(nil); err == nil; time.Sleep(20 * time.Millisecond) {
+			_, err = io.WriteString(keys, "\x1b[48;24;100;480;1000t")
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(out.String(), "Selected: ") {
+		if time.Now().After(deadline) {
+			t.Fatal("screen did not show the snapshot", out.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	go func() { _, _ = io.WriteString(keys, "q") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("screen did not exit")
+	}
+	return out.String()
+}
+
+func TestScreenAndStatusReportTheSameSnapshot(t *testing.T) {
+	until := time.Now().Add(time.Hour)
+	held := func(s model.Snapshot) model.Snapshot {
+		s.DesiredHold, s.NativeRequestActive, s.NativeRequestAccepted = true, true, true
+		s.Hold = model.Hold{Requested: true, OSAccepted: true}
+		return s
+	}
+	for _, tc := range []struct {
+		name, title, remaining string
+		s                      model.Snapshot
+	}{
+		{"timed", "Keeping awake", "61m 01s remaining; then Auto", held(model.Snapshot{Mode: model.Awake, Deadline: &until, RemainingMS: 3660001, Reason: "Timed stay awake"})},
+		{"manual", "Keeping awake", "", held(model.Snapshot{Mode: model.Awake, Reason: "Manual stay awake"})},
+		{"automatic", "Keeping awake", "", held(model.Snapshot{Mode: model.Auto, Activity: model.Active, Monitoring: true, Reason: "Rule work is active"})},
+		{"unknown source", "Activity unconfirmed", "", model.Snapshot{Mode: model.Auto, Activity: model.Unknown, Monitoring: true, Reason: "Source did not answer"}},
+		{"battery", "Sleep prevention paused", "", model.Snapshot{Mode: model.Awake, Reason: "Battery cutoff", Battery: model.Battery{Known: true, Source: "battery", Blocked: true, Reason: "Battery cutoff"}}},
+		{"failed request", "Sleep prevention failed", "", model.Snapshot{Mode: model.Awake, DesiredHold: true, Hold: model.Hold{Requested: true}, NativeError: "Windows refused", Reason: "Manual Stay awake"}},
+		{"failed release", "Sleep prevention failed", "", model.Snapshot{Mode: model.AllowSleep, NativeRequestActive: true, NativeError: "Windows refused", Reason: "Allow sleep"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.s.SchemaVersion, tc.s.Sequence = 1, 7
+			status := func(args ...string) string {
+				var out bytes.Buffer
+				if code := cli.Run(context.Background(), append([]string{"status"}, args...), strings.NewReader(""), &out, io.Discard, neverStart(t), func(context.Context) (model.Service, error) { return observedOwner{snapshot: tc.s}, nil }); code != 0 {
+					t.Fatal(code)
+				}
+				return out.String()
+			}
+			var reported model.Snapshot
+			if err := json.Unmarshal([]byte(status("--json")), &reported); err != nil {
+				t.Fatal(err)
+			}
+			line, screen := status(), screenOf(t, tc.s)
+			active, accepted := reported.NativeRequestActive, reported.NativeRequestAccepted
+			if reported.DesiredHold != reported.Hold.Requested || accepted != reported.Hold.OSAccepted || accepted && !active {
+				t.Fatal("the case is not a state that the engine reports", reported)
+			}
+			for text, want := range map[string]bool{
+				"SnooZap | " + tc.title:                true,
+				"Selected: " + string(reported.Mode):   true,
+				reported.Reason:                        true,
+				"OS accepted the request":              accepted,
+				"No accepted sleep-prevention request": !active,
+				"Earlier request is still active":      active && !accepted,
+				"remaining; then Auto":                 reported.Deadline != nil,
+				"Native failure: " + "Windows refused": reported.NativeError != "",
+			} {
+				if strings.Contains(screen, text) != want {
+					t.Errorf("screen contains %q = %t: %q", text, !want, screen)
+				}
+			}
+			if !strings.Contains(screen, tc.remaining) || reported.RemainingMS != tc.s.RemainingMS {
+				t.Errorf("remaining time differs: %q %d", screen, reported.RemainingMS)
+			}
+			if want := fmt.Sprintf("mode=%s desired=%t native_request_active=%t accepted=%t: %s\n", reported.Mode, reported.Hold.Requested, active, accepted, reported.Reason); line != want {
+				t.Errorf("status output is %q, not %q", line, want)
+			}
+		})
 	}
 }
