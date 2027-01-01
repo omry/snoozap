@@ -1159,7 +1159,7 @@
     {
       "id": "snoozap/10",
       "parent": null,
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/10] Discover and remember LAN targets and send WOL",
@@ -1196,9 +1196,113 @@
       }
     },
     {
+      "id": "snoozap/10.1",
+      "parent": "snoozap/10",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/10.1] Find and remember other SnooZap computers",
+        "responsibility": "Find other SnooZap computers on networks that the user enabled, announce this computer only when its user allows that, and remember found computers in machine-local state. Use the Windows DNS-SD functions; open no listening socket. Show and manage the list with the wake list, keep, forget, network and allow commands through local IPC. Start with the standard-user proof of the Windows functions that the plan requires; stop and return to the owner if any part fails. Sending a packet belongs to 10.2.",
+        "paths": [
+          "internal/wake/records.go",
+          "internal/wake/memory.go",
+          "internal/wake/wake_test.go",
+          "internal/platform/windows/dnssd.go",
+          "internal/platform/windows/network.go",
+          "internal/app/windows.go",
+          "internal/model/model.go",
+          "internal/ipc/protocol.go",
+          "internal/ipc/protocol_test.go",
+          "internal/cli/cli.go",
+          "internal/cli/cli_test.go",
+          "tests/windows/wake_test.go"
+        ],
+        "dependencies": [
+          "snoozap/9.2"
+        ],
+        "acceptance": [
+          "Both settings are off by default. Nothing is announced or sought on a network that is not enabled, after a network change, or after the runtime stops. Only networks with the Windows Private profile can be enabled.",
+          "A computer with announcing off still finds and lists others, so it can serve only to wake them.",
+          "Malformed, oversized, duplicate and unknown-version records change nothing. A known ID with another physical address keeps the stored address and shows the difference.",
+          "Kept entries are never removed automatically. A full list replaces only the least recently seen entry that is not kept, and 32 kept entries are reported as full.",
+          "Wake state is private, machine-local and absent from the exported configuration. A damaged state file disables wake with a visible reason and leaves sleep prevention unchanged.",
+          "Native standard-user tests with the default firewall prove that the Windows functions announce, find and send without a prompt, a firewall rule or a listening SnooZap socket, can be limited to one adapter, and tell a fresh answer from a cached record. Two Windows systems find each other, also after one of them resumes from sleep."
+        ]
+      },
+      "display": {
+        "summary": "Found and remembered computers, without a network server",
+        "production": [
+          500,
+          750
+        ],
+        "tests": [
+          450,
+          800
+        ]
+      }
+    },
+    {
+      "id": "snoozap/10.2",
+      "parent": "snoozap/10",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/10.2] Wake a remembered computer and show the result",
+        "responsibility": "Wake a remembered computer from CLI, desktop window and TUI after an explicit local action, and report the observed result. Send three standard magic packets to the subnet broadcast address of the current enabled network from its own adapter. An explicit wake always sends. Judge reachability only by an answer that the same ID gives after the request, for at most 60 seconds. The send call returns at once and the wake list carries the latest result. Add one Computers page to the desktop window and the TUI, with the list, both settings, keep, forget and wake. Add no permission system, automatic retry, hold or network input.",
+        "paths": [
+          "internal/wake/send.go",
+          "internal/wake/wake_test.go",
+          "internal/app/windows.go",
+          "internal/engine/engine.go",
+          "internal/engine/engine_test.go",
+          "internal/history/history.go",
+          "internal/history/history_test.go",
+          "internal/model/model.go",
+          "internal/ipc/protocol.go",
+          "internal/ipc/protocol_test.go",
+          "internal/cli/cli.go",
+          "internal/cli/cli_test.go",
+          "internal/desktop/app.go",
+          "internal/tui/commands.go",
+          "internal/tui/model.go",
+          "internal/tui/views.go",
+          "internal/tui/model_test.go",
+          "frontend/index.html",
+          "frontend/assets.go",
+          "frontend/package.json",
+          "frontend/tsconfig.json",
+          "frontend/wake.ts",
+          "frontend/wake.test.ts",
+          "tests/windows/wake_test.go"
+        ],
+        "dependencies": [
+          "snoozap/10.1"
+        ],
+        "acceptance": [
+          "Already reachable, packet sent, reachable again, unconfirmed after 60 seconds, send failure and wrong network are distinct in CLI, desktop and TUI. No text claims that a sent packet woke a computer. A cached record of a sleeping computer never counts as reachable and never stops a packet.",
+          "Only a remembered computer on the current enabled network can be named. No input accepts an address, port or packet. A second wake of the same computer within five seconds is refused.",
+          "Packets leave only through the adapter of the enabled network, never through VPN, WSL or virtual adapters.",
+          "A confirmed wake marks the entry as kept. History records each wake with its operation, result and remembered ID, without physical addresses.",
+          "The wake send command waits for the final result without one long IPC call, and exits with 0 only for a reachable computer.",
+          "A physical supported Windows computer on the same network is woken from sleep by another running SnooZap. The record names its adapter, firmware and sleep state. This check needs a computer that the owner provides."
+        ]
+      },
+      "display": {
+        "summary": "Wake from CLI, desktop and TUI with truthful results",
+        "production": [
+          450,
+          750
+        ],
+        "tests": [
+          400,
+          750
+        ]
+      }
+    },
+    {
       "id": "snoozap/11",
       "parent": null,
-      "state": "planned",
+      "state": "removed",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/11] Host an authorized remote wake page",
@@ -1235,9 +1339,45 @@
       }
     },
     {
-      "id": "snoozap/12",
+      "id": "snoozap/20",
       "parent": null,
       "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/20] Bind the attached desktop app to one owner",
+        "responsibility": "Enable the accepted single-owner check of 9.1.1 in the desktop app when it attaches to an existing owner. When that owner is lost or replaced, show that protection is unconfirmed, send no command to the replacement, and let the user attach again explicitly. A desktop app that owns its runtime is unchanged. Add no second check and no protocol change.",
+        "paths": [
+          "internal/desktop/app.go",
+          "internal/desktop/tray.go",
+          "frontend/index.html",
+          "frontend/status.ts",
+          "frontend/status.test.ts",
+          "tests/windows/tray_test.go"
+        ],
+        "dependencies": [
+          "snoozap/10.2"
+        ],
+        "acceptance": [
+          "After its owner is replaced, an attached desktop app sends no status, mode, configuration or wake operation to the replacement and says that protection is unconfirmed.",
+          "An explicit attach binds to the current owner and shows its state. A desktop app that owns its runtime behaves as before."
+        ]
+      },
+      "display": {
+        "summary": "Attached desktop app never commands a replacement owner",
+        "production": [
+          40,
+          150
+        ],
+        "tests": [
+          80,
+          250
+        ]
+      }
+    },
+    {
+      "id": "snoozap/12",
+      "parent": null,
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/12] Verify and package the complete Windows workflow",
@@ -1274,6 +1414,45 @@
       }
     },
     {
+      "id": "snoozap/12.1",
+      "parent": "snoozap/12",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/12.1] Verify and package the complete Windows workflow",
+        "responsibility": "Build portable tray and console archives from the pinned toolchain, with optional user autostart and explicit WebView2 prerequisite checks. Verify the whole Windows project outcome including native/WSL T3, generic logic, battery/manual/timer/error recovery, UI/TUI, credentials and optional wake of other SnooZap computers. The wake guide also describes waking from outside the local network with other tools. Own packaging/user instructions and integrated drivers; reuse unit/protocol tests from earlier slices. No actual publication, signing identity purchase, machine-wide service, firmware changes or early Linux helper. This is the hard prerequisite for Mac work.",
+        "paths": [
+          "build/windows/build.ps1",
+          "build/windows/package.ps1",
+          "build/windows/manifest.xml",
+          "internal/platform/windows/autostart.go",
+          "docs/windows.md",
+          "docs/wake-setup.md",
+          "tests/windows/end_to_end_test.go",
+          "tests/windows/release_test.go"
+        ],
+        "dependencies": [
+          "snoozap/20"
+        ],
+        "acceptance": [
+          "Clean standard-user Windows extraction can run manual mode immediately; console build works without WebView2; desktop missing-runtime guidance is clear.",
+          "Physical S3 and Modern Standby AC/DC checks document limits, normal locking/display-off and sleep release/crash/resume behavior.",
+          "Real local native/WSL T3 plus blocked/revoked auth and a real wake of another computer pass; full user journeys and supported matrix are recorded before Windows is called delivered."
+        ]
+      },
+      "display": {
+        "summary": "Windows portable release and integrated acceptance",
+        "production": [
+          300,
+          550
+        ],
+        "tests": [
+          700,
+          1100
+        ]
+      }
+    },
+    {
       "id": "snoozap/13",
       "parent": null,
       "state": "planned",
@@ -1285,7 +1464,7 @@
           "design/supporting/high-level-design/mac-investigation.md"
         ],
         "dependencies": [
-          "snoozap/12"
+          "snoozap/12.1"
         ],
         "acceptance": [
           "Real Mac evidence establishes or disproves continued no-display closed-lid work under declared AC/battery conditions.",
@@ -1308,7 +1487,7 @@
     {
       "id": "snoozap/14",
       "parent": null,
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/14] Port the shared application to native Mac facilities",
@@ -1345,6 +1524,45 @@
       }
     },
     {
+      "id": "snoozap/14.1",
+      "parent": "snoozap/14",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/14.1] Port the shared application to native Mac facilities",
+        "responsibility": "Port existing shared engine/frontends/wake code to Mac IOKit idle assertions, power notifications, current-user processes, Keychain, restricted Unix-domain IPC, menu bar, user autostart, and network identity and Bonjour for waking other computers. Count Unix IPC shared with future Linux here once. Verify T3 local OAuth and credential handling on Mac. No closed-lid implementation is included or implied by an idle assertion. Availability starts only after Windows is delivered and the first Mac investigation has been performed.",
+        "paths": [
+          "internal/platform/darwin/power.go",
+          "internal/platform/darwin/battery.go",
+          "internal/platform/darwin/process.go",
+          "internal/platform/darwin/credentials.go",
+          "internal/ipc/unix.go",
+          "internal/platform/darwin/integration.go",
+          "internal/platform/darwin/platform_test.go",
+          "tests/darwin/native_test.go"
+        ],
+        "dependencies": [
+          "snoozap/13"
+        ],
+        "acceptance": [
+          "Native manual/automatic/T3 controls work with display-off/normal locking; process and credential failures remain truthful.",
+          "Socket ownership/mode and single owner reject another user; menu bar and TUI share status and shutdown lifetime.",
+          "Network identity, finding, announcing and waking work through the native DNS-SD service, without a listening socket."
+        ]
+      },
+      "display": {
+        "summary": "Mac assertions, local services and menu bar",
+        "production": [
+          700,
+          1100
+        ],
+        "tests": [
+          650,
+          1050
+        ]
+      }
+    },
+    {
       "id": "snoozap/15",
       "parent": null,
       "state": "planned",
@@ -1360,7 +1578,7 @@
         ],
         "dependencies": [
           "snoozap/13",
-          "snoozap/14"
+          "snoozap/14.1"
         ],
         "acceptance": [
           "Required supported Mac work continues with lid closed on AC/battery without defeating battery cutoff or locking.",
@@ -1383,7 +1601,7 @@
     {
       "id": "snoozap/16",
       "parent": null,
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/16] Package and verify the complete Mac workflow",
@@ -1417,9 +1635,45 @@
       }
     },
     {
+      "id": "snoozap/16.1",
+      "parent": "snoozap/16",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/16.1] Package and verify the complete Mac workflow",
+        "responsibility": "Package the app bundle and headless CLI and verify full shared workflows on declared supported Macs, including the accepted closed-lid mechanism, Keychain, native menu bar, optional autostart, and prerequisites for waking and being woken. Document distribution/signing/notarization conditions without performing publication. NOT READY while snoozap/13 or snoozap/15 is unresolved. A partial Mac idle-only build does not complete this slice and does not unlock Linux delivery.",
+        "paths": [
+          "build/darwin/package.sh",
+          "build/darwin/Info.plist",
+          "docs/macos.md",
+          "tests/darwin/end_to_end_test.go",
+          "tests/darwin/release_test.go"
+        ],
+        "dependencies": [
+          "snoozap/15"
+        ],
+        "acceptance": [
+          "Fresh Mac setup and upgrade retain safe config/credential behavior; manual mode works without T3 setup.",
+          "Complete closed-lid AC/battery, failure/recovery and UI/TUI journeys pass on recorded hardware/OS; unsupported wake states are explicit.",
+          "Mac platform is delivered only after required outcome and optional-wake support matrix are verified."
+        ]
+      },
+      "display": {
+        "summary": "Mac app/CLI and physical platform acceptance",
+        "production": [
+          250,
+          500
+        ],
+        "tests": [
+          600,
+          1000
+        ]
+      }
+    },
+    {
       "id": "snoozap/17",
       "parent": null,
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/17] Port native system integration to Linux",
@@ -1455,9 +1709,47 @@
       }
     },
     {
+      "id": "snoozap/17.1",
+      "parent": "snoozap/17",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/17.1] Port native system integration to Linux",
+        "responsibility": "After complete Mac delivery, implement logind idle inhibition with descriptor lifetime, power/resume/UPower observations, current-user procfs selection, Secret Service credential refs, reuse Unix IPC and port desktop tray, autostart, and network identity and Avahi for waking other computers. Verify the narrow idle inhibitor against actual supported desktop power policy while retaining explicit user Suspend behavior. Handle missing Secret Service, logind permissions or tray provider truthfully. No system service, global policy rewrite, or password fallback.",
+        "paths": [
+          "internal/platform/linux/power.go",
+          "internal/platform/linux/battery.go",
+          "internal/platform/linux/process.go",
+          "internal/platform/linux/credentials.go",
+          "internal/platform/linux/integration.go",
+          "internal/platform/linux/platform_test.go",
+          "tests/linux/native_test.go"
+        ],
+        "dependencies": [
+          "snoozap/16.1"
+        ],
+        "acceptance": [
+          "Real supported desktop prevents idle suspend while allowing display-off/lock; explicit Suspend and resume remain truthful.",
+          "Missing/denied native facilities produce clear limitations; no plaintext secret fallback; other-user IPC/processes are excluded.",
+          "T3 OAuth, manual/rule controls, shared TUI and wake work through Linux adapters without duplicated engine/wake implementations. Network identity, finding, announcing and waking work through the native DNS-SD service, without a listening socket."
+        ]
+      },
+      "display": {
+        "summary": "Linux inhibitors, credentials and desktop integration",
+        "production": [
+          700,
+          1150
+        ],
+        "tests": [
+          650,
+          1050
+        ]
+      }
+    },
+    {
       "id": "snoozap/18",
       "parent": null,
-      "state": "planned",
+      "state": "replaced",
       "role": "implementation",
       "intent": {
         "title": "[snoozap/18] Package Linux and verify cross-platform wake journeys",
@@ -1476,6 +1768,43 @@
         "acceptance": [
           "Clean supported Linux environment runs the documented desktop/headless entry points; no GUI library is needed by console-only output.",
           "Linux T3, generic/HTTP/power rules, timers/battery/failure/credential/UI/TUI and authorized remote-wake journeys pass.",
+          "Cross-platform discovery/remembered IDs, wrong-network isolation and truthful wake results pass; support matrix records full three-platform acceptance without treating UDP send as proof."
+        ]
+      },
+      "display": {
+        "summary": "Linux release and full-project acceptance",
+        "production": [
+          250,
+          500
+        ],
+        "tests": [
+          650,
+          1100
+        ]
+      }
+    },
+    {
+      "id": "snoozap/18.1",
+      "parent": "snoozap/18",
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/18.1] Package Linux and verify cross-platform wake journeys",
+        "responsibility": "Package Linux desktop and headless outputs with declared webview/tray/session dependencies. Verify Linux full workflows and cross-platform remembered-computer and wake compatibility against already accepted Windows and Mac versions. Include an always-on Linux computer that only wakes others. Count new integrated Linux/cross-platform drivers and user guidance, not shared implementation/tests again. No claims for untested NIC/firmware/OS sleep combinations and no router firmware changes.",
+        "paths": [
+          "build/linux/package.sh",
+          "build/linux/snoozap.desktop",
+          "docs/linux.md",
+          "docs/support-matrix.md",
+          "tests/linux/end_to_end_test.go",
+          "tests/crossplatform/wake_test.go"
+        ],
+        "dependencies": [
+          "snoozap/17.1"
+        ],
+        "acceptance": [
+          "Clean supported Linux environment runs the documented desktop/headless entry points; no GUI library is needed by console-only output.",
+          "Linux T3, generic/HTTP/power rules, timers/battery/failure/credential/UI/TUI and wake journeys pass.",
           "Cross-platform discovery/remembered IDs, wrong-network isolation and truthful wake results pass; support matrix records full three-platform acceptance without treating UDP send as proof."
         ]
       },

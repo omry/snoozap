@@ -3,7 +3,9 @@
 Status: the initial architecture and selected UX are owner-approved. After the
 name-only rename, the owner approved the WSL process-check lifecycle amendment
 described below. Original exact-byte stamps remain historical evidence;
-current review evidence is recorded separately. No implementation is authorized.
+current review evidence is recorded separately. On 2027-01-01 the owner
+approved waking other SnooZap computers without a network server, in place of the
+LAN listener, the wake-host role and the remote wake page. No implementation is authorized.
 See [rename provenance](supporting/rename-notes.md) and the
 [WSL investigation and owner decision](supporting/implementation-plan/wsl-lifecycle-evidence.md).
 
@@ -31,11 +33,11 @@ applications or acquire another sleep request independently.
 | Hold controller | Apply user mode and battery policy; own one OS request |
 | Desktop and TUI | Present the same snapshots and submit local user commands |
 | Native local IPC | Connect the CLI/TUI to the owning runtime, restricted to its OS user |
-| Optional wake component | Discover and remember LAN targets; expose wake-only operations |
+| Optional wake component | Find and remember SnooZap computers on the LAN; send wake packets after a local action |
 | Platform adapters | OS power requests, process inventory, credentials and lifecycle |
 
 Deliver complete Windows workflows first, including Windows-to-WSL T3 access
-and Windows wake hosts/targets. Deliver macOS next, including verified closed-lid
+and waking other Windows computers. Deliver macOS next, including verified closed-lid
 behavior, and Linux last. The Windows phase does not ship a Linux SnooZap helper.
 Fixed WSL inspection operations are Windows integration, not a second Linux
 product release.
@@ -43,8 +45,9 @@ product release.
 The core requires no administrator service, LAN listener or HTTP control server.
 T3 OAuth setup can temporarily open a loopback-only sign-in callback. Local CLI
 communication uses a user-restricted Windows named pipe or Unix socket.
-The optional wake component has separate network handlers and cannot route a
-remote request into the local control interface.
+The optional wake component opens no listening socket. It uses the DNS-SD service
+of the operating system and sends wake packets; no network input can reach the
+local control interface.
 
 Windows packaging includes a tray executable and a console executable from the
 same engine. This accommodates Windows GUI/console subsystem behavior. macOS
@@ -164,8 +167,8 @@ missed events. There is no simulated input and no repeated OS-setting rewrite.
 
 ## User controls, setup and diagnostics
 
-The tray/menu-bar icon opens a local window with Status, Rules, History and
-Settings. Status shows observed activity, the reason for the requested hold,
+The tray/menu-bar icon opens a local window with Status, Rules, History, Computers
+and Settings. Status shows observed activity, the reason for the requested hold,
 whether the OS accepted that request, and any support limitation. Color is
 supplemented by text and icon shape. Closing the window leaves the tray runtime
 running. Quit releases SnooZap's requests and stops the runtime.
@@ -186,8 +189,8 @@ limits and OS restrictions still apply and remain visible.
 
 Show the active manual mode and remaining time in the menu/status panel and
 TUI. Timer expiry returns to Auto; it does not issue Sleep. An automatic rule
-or the wake-host role may therefore keep the machine awake after expiry, and
-the displayed reason must change accordingly. A new manual action replaces the
+may therefore keep the machine awake after expiry, and the displayed reason must
+change accordingly. A new manual action replaces the
 previous manual timer; selecting an untimed action clears it. Expiry during
 system sleep is handled on resume before reacquiring any expired manual hold.
 
@@ -195,10 +198,10 @@ Modes:
 
 | Control | Behavior |
 | --- | --- |
-| Auto | Apply enabled rules and the optional wake-host hold |
+| Auto | Apply enabled rules |
 | Stay awake | Request an immediate manual hold, optionally timed; offer 15 minutes, 1 hour, 4 hours, custom, or until turned off |
 | Allow sleep | Release all SnooZap holds while continuing observations |
-| Monitoring off | Stop observations and automatic rule holds; a manual or wake-host hold can remain |
+| Monitoring off | Stop observations and automatic rule holds; a manual hold can remain |
 
 The mode chooser must explain that Allow sleep releases SnooZap's request rather
 than issuing an immediate Sleep command. Manual modes last until their timer
@@ -208,7 +211,7 @@ starts fresh observations rather than trusting paused results.
 
 Battery operation is enabled, with a proposed 20% floor and recovery at 25% or
 on AC. Expose both thresholds and an AC-only option. The battery guard overrides
-rules, manual mode, wake hosting and closed-lid mode. If power telemetry becomes
+rules, manual mode and closed-lid mode. If power telemetry becomes
 unreadable on a battery-capable machine, release holds and show the reason;
 probe failure retention cannot override this guard. A platform-confirmed absence
 of a battery is different from failed telemetry. Exact telemetry APIs and
@@ -272,6 +275,9 @@ snoozap config check|apply|export <path>
 snoozap history [--json]
 snoozap wake list
 snoozap wake send <remembered-target-id>
+snoozap wake keep|forget <remembered-target-id>
+snoozap wake network on|off
+snoozap wake allow on|off
 snoozap stop
 ```
 
@@ -283,7 +289,7 @@ monitoring. A second owner invocation reports the existing instance. Optional
 OS-user session. `--for` is allowed only with `awake` and `allow-sleep`; omitting
 it means until the user changes mode or the runtime exits. Values must be positive
 durations. Expiry returns to Auto. `stop` gracefully stops the owning runtime,
-including its wake listeners, rather than merely hiding a window.
+including its wake announcements, rather than merely hiding a window.
 
 CLI exit codes are 0 for a successful command, 2 for invalid input or config,
 3 for no running instance, and 1 for an operational error. A status command
@@ -302,7 +308,7 @@ The version-1 configuration's public fields are:
 | HTTP | `url`, `pointer` (default empty/root), `operator` (default `"equals"`), `value` (default `true`); optional `credential_headers` mapping header names to OS credential references |
 | Power | `source: "ac"` or `"battery"` |
 | Rule | `id`, `enabled: true`, `when`: exactly one of `{"probe": "id"}`, `{"all": [...]}`, `{"any": [...]}`, or `{"not": expression}` |
-| Settings | `monitoring: true`, `battery: {"ac_only": false, "floor_percent": 20, "resume_percent": 25}`, `autostart: false`, `closed_lid: false`, `wake: {"target": false, "host": false, "remote": false, "https_port": 8443, "interface": null}` |
+| Settings | `monitoring: true`, `battery: {"ac_only": false, "floor_percent": 20, "resume_percent": 25}`, `autostart: false`, `closed_lid: false` |
 
 An exported T3 environment ID is machine-specific. Export its non-secret local
 ID only, without its endpoint binding or OAuth material. Import on another
@@ -320,11 +326,8 @@ and `exists`. Comparisons do not coerce JSON types. `exists` returns inactive
 when the pointer is absent; missing values for other operators are unknown.
 Equality supports JSON scalar values; ordered comparisons require numbers.
 Empty `probes` or `rules` is valid and creates no automatic hold.
-Wake setup binds `interface` to the selected physical LAN adapter; if multiple
-adapters are eligible, the user chooses one. Missing or replaced adapters make
-wake unavailable until rebound. `remote` requires `host`; enabling it does not
-apply the displayed Serve command. Validate HTTPS port values and show a setup
-error if the installed Tailscale does not support the selected value.
+Wake settings are not part of this portable configuration. They belong to one
+computer and its networks, so an imported configuration cannot switch them on.
 
 `snoozap status --json` uses this public shape; timestamps are RFC 3339 or null:
 
@@ -344,8 +347,8 @@ error if the installed Tailscale does not support the selected value.
 
 Activity and rule states are `active`, `inactive` or `unknown`; activity is the
 three-valued OR of enabled rules while monitoring, and unknown while monitoring
-is off. Hold reasons identify `rule:<id>`, `retained:<id>`, `manual`, or
-`wake_host`. `requested` is the desired request after overrides and battery
+is off. Hold reasons identify `rule:<id>`, `retained:<id>` or `manual`.
+`requested` is the desired request after overrides and battery
 policy. `os_accepted` describes the current API request, not an assurance against
 platform restrictions. An OS failure is represented by `os_accepted: false` and
 a non-secret limitation/error description. Battery source is `ac`, `battery`
@@ -410,97 +413,73 @@ proof that every desktop honors the desired distinction between display sleep,
 idle suspend and explicit Suspend. Select and verify the narrow inhibitor types
 during Linux planning. Native tray availability also depends on the desktop.
 
-## Optional LAN discovery and remote wake
+## Optional wake of other SnooZap computers
 
-The wake feature is off by default. Settings distinguishes “Make this computer
-a wake target” from “Host the wake page.” A target advertises wake metadata while
-awake, but does not acquire a permanent hold. A host discovers targets and adds
-an explicit Wake host hold so it remains available. Allow sleep and the battery
-guard can override that hold; the UI then warns that remote wake availability
-can be lost. Losing the host does not make another sleeping instance reachable.
+A running SnooZap instance can wake another computer that runs SnooZap on the same
+local network. It sends the packet itself after an explicit local action. There is
+no wake page, no server, no wake request from another device and no hold for this
+feature.
 
-Use standard mDNS/DNS-SD for same-link discovery, with a versioned SnooZap service
-and a persistent installation ID. Wake metadata contains only a display name,
-installation ID, protocol version and relevant physical adapter MAC information.
-Do not advertise credentials, rules or activity. Treat names and metadata as
-untrusted input, not HTML, paths or routing instructions.
+Two machine-local settings control it. Both are off by default:
 
-Remember discovered targets until explicitly forgotten, including their last
-seen time, adapter and local network association. Bound the saved list to 256;
-when full, warn and stop adding new targets rather than silently removing older
-sleeping ones. Do not broadcast on VPN, WSL virtual or unrelated interfaces.
-A remembered target from another LAN is unavailable until it is discovered on
-the selected current LAN. Exact network identity and multi-adapter handling need
-LLD resolution before implementation readiness.
+- **Use wake on this network** applies to the current network only. SnooZap finds,
+  announces and wakes computers only on networks that the user enabled one by one.
+  On Windows, offer only networks that have the Private profile.
+- **Allow this computer to be woken** announces this computer on enabled networks.
+  Without it, the computer can still wake others. An always-on computer that only
+  wakes others uses this state.
 
-The LAN listener and the remote-facing backend expose only wake metadata and
-wake operations. Same-link LAN wake needs no pairing. A LAN handler accepts
-only traffic from the selected connected network, ignores forwarded identity
-headers, and never exposes the local IPC operations. Endpoint binding, firewalls
-and source classification must be checked on each supported host platform.
+There are no permissions for who may wake whom. Wake-on-LAN has no sender
+authentication, so any device on the network can send the same packet without
+SnooZap. Permissions would promise protection that does not exist. The setup text
+says this.
 
-Remote exposure uses the user's installed Tailscale and Tailscale Serve, with
-an isolated loopback wake-only backend. SnooZap does not embed another Tailscale
-node. Remote setup displays one Serve command for a dedicated HTTPS port,
-proposed default 8443, plus the matching tailnet-access guidance. The user runs
-the command; SnooZap does not rewrite or reset Serve configuration. Check for
-an existing mapping on that port and refuse to suggest replacing it; selecting
-a different free port requires updating the displayed access rule and URL.
-The backend binds only loopback and uses a separately allocated local port.
-Existing Serve services therefore need no app-managed migration or rollback.
-Use tailnet access rules for authorization. The backend requires Serve-provided
-user identity and denies requests without it; do not enable Funnel. Tagged
-client devices without user identity are not supported by this initial browser
-flow. No second SnooZap account or peer-pairing database is required.
+Use the DNS-SD service of the operating system: the Windows DNS-SD functions,
+Bonjour and Avahi. SnooZap opens no mDNS socket. The version-1 service type is
+`_snoozap-wake._udp`. Its TXT record has three keys: `v` (protocol version),
+`id` (random installation ID) and `mac` (the physical address of the announced
+adapter). The instance name is the display name. Ignore unknown keys and refuse an
+unknown version. Announce no port that accepts data, role, rule, activity, user name
+or credential. The display name is the Windows computer name; the setup text says that
+it is announced, because it can contain a person's name. Use the ID for nothing else. Treat every
+received value as bounded, untrusted text, never as HTML, a path or a command.
 
-The setup UI must explain that anyone allowed by the tailnet's policy to access
-this wake service can use its wake controls, including shared-device users if
-the policy permits them. Membership alone is not an assertion that every node
-has one owner. A distinct LAN listener must not act as a bypass into the remote
-authorization route or into local diagnostics.
+Remember at most 32 computers. Store the ID, network identity, one physical address,
+display name, last-seen time and whether the entry is kept. An entry is kept after
+the user marks it or after a confirmed wake. Kept entries are never removed
+automatically. When the list is full, a new computer replaces the entry that is not
+kept and was seen least recently; if all are kept, show that the list is full. When
+a known ID announces another physical address, keep the stored address and show the
+difference. The user accepts the new address by forgetting the entry; the computer is
+then found again. A computer on another network is shown as unavailable.
 
-The browser page lists remembered targets and has one Wake button per target.
-Its proposed protocol surface is:
+An explicit wake always sends three standard magic packets to UDP port 9 of the subnet
+broadcast address of the enabled network, from the address of that network's adapter.
+Never send on VPN, WSL, virtual or other interfaces. The user can name only a
+remembered computer, never an address. One computer can be woken at most once in five
+seconds.
 
-```text
-GET  /v1/targets
-POST /v1/targets/{id}/wake
-GET  /v1/wake-requests/{id}
-```
+A cached record is not evidence that a computer is awake, because a sleeping computer
+can stay in the cache for more than an hour. Judge reachability only by an answer that
+the target gives after the request. Report `already_reachable` if it answers before
+the first packet can have woken it, within two seconds. Otherwise report `packet_sent`,
+then `target_reachable` if the same ID answers within 60 seconds, or `unconfirmed`. A
+send error is `send_failed`. A missing or changed network is `wrong_network`. These are
+observations, not proof that a user session is unlocked or that T3 is ready. Discovery
+is not authenticated. Record each wake in the local in-memory History with the
+operation, the result and the remembered ID, without physical addresses.
 
-All responses carry `schema_version: 1`. Target listing returns `targets`, each
-with `id`, `name`, `last_seen_at` and `reachability` (`reachable`, `not_seen` or
-`different_network`). A wake POST has an empty body and returns HTTP 202 with
-`request_id` and `state: "packet_sent"` after sending; an already reachable
-target returns 200 and `state: "already_reachable"`. Polling that request returns
-its ID, state and creation/update timestamps. States are `packet_sent`,
-`target_reachable`, `already_reachable`, `unconfirmed` and `send_failed`.
-Errors return `error.code`: 400 invalid input, 403 denied, 404 unknown target or
-request, 409 wrong network, 429 rate limit, or 503 unavailable/send failure.
-Request records are held in a bounded in-memory history; after restart or
-expiry, 404 means the record is unavailable, not that no packet was ever sent.
-Do not automatically retry an uncertain POST. Repeated explicit Wake actions
-are subject to the same target rate limit. Incompatible protocol versions are
-shown as unsupported; they are not decoded as version 1 or granted new authority.
+The send call returns at once. The wake list carries the latest result of each
+computer, and every client reads it there. `snoozap wake send` reads it until a final
+result. It exits with 0 for `already_reachable` and `target_reachable`, otherwise 1.
 
-The POST accepts no arbitrary destination, MAC, port or command. It can wake
-only a remembered target on the selected network. Use same-origin browser
-requests, anti-CSRF protection and bounded per-client/target rate limits. The
-web page and handlers have no configuration or diagnostic routes.
+Verify each target's actual adapter, firmware, operating system and sleep state. Do
+not promise Wi-Fi wake, shutdown wake or Mac closed-lid wake from a successful send.
+The app does not change firmware, firewall rules or a router.
 
-Send a bounded WOL packet sequence from the host to the remembered physical
-adapter. Report `packet_sent`, then `target_reachable` if the target's matching
-SnooZap instance reappears, or `unconfirmed` after a proposed 60-second timeout.
-An already reachable target is reported as such. A packet send failure is
-`send_failed`. These are reachability observations, not proof that a user session
-is unlocked or T3 is ready. LAN discovery is not authenticated, so it does not
-establish a cryptographic identity guarantee.
-
-Verify each target's actual NIC, firmware, OS and sleep-state support. Do not
-promise Wi-Fi wake, shutdown wake or Mac closed-lid wake from a successful UDP
-send. Hardware setup guidance is explicit; the app does not automatically flash
-a router or change target firmware. The user's Linux media PC can become a host
-after Linux delivery, not through an implicit early helper exception.
+Waking from outside the local network is outside SnooZap. Documentation describes two
+ways: a wake function on an always-on router, or `snoozap wake send` in a remote
+session to a running computer. The user installs and secures those tools.
 
 ## Journeys and evidence required before acceptance
 
@@ -516,7 +495,7 @@ after Linux delivery, not through an implicit early helper exception.
    monitoring off has the narrower documented meaning. Start a manual hold from
    the tray and TUI with no probes and with monitoring disabled. Verify untimed
    and timed actions, countdown, timer replacement, expiry returning to Auto,
-   and expiry while asleep. A battery floor overrides even manual and wake-host
+   and expiry while asleep. A battery floor overrides even manual
    holds. OS request failure is visible and distinct from a matching rule. Verify
    resume, logout, runtime crash and invalid edits.
 4. **Closed Mac lid:** On a declared supported Mac, run real work with the lid
@@ -524,10 +503,11 @@ after Linux delivery, not through an implicit early helper exception.
    on real hardware, then verify battery cutoff, any privilege denial, component
    failures, reboot recovery, power changes, locking and conflicts with another
    sleep utility. Do not mark Mac delivered until this requirement works.
-5. **Travel and remote wake:** Discover a target while it is awake, sleep it,
-   reach the still-awake host through authorized Tailscale, press Wake, and
-   distinguish send from reachability. Test denied remote callers, unsupported
-   target wake states, unavailable host, LAN change and a full remembered list.
+5. **Wake another computer:** Find a target while it is awake, let it sleep, wake it
+   from a second running SnooZap computer on the same network, and distinguish send
+   from reachability. Test an always-on computer that only wakes others, a network
+   that is not enabled, a changed network, unsupported wake states, a changed
+   physical address and a full list. Confirm that no listening socket exists.
 
 The remaining engineering investigations belong to detailed planning and release
 verification. They include T3 OAuth/local-environment identity from Windows/WSL,

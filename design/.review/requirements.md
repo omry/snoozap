@@ -3,18 +3,18 @@ artifact: swe-design-review-attestation
 schema_version: 4
 scope_key: 70bdb111bec6cd436d54745a6bae827e5033989e8fe61b67a5363d0c64d1656d
 scope: {"kind": "path", "primary_target": "design/requirements.md", "repository": ".", "selector": "design/requirements.md"}
-review_content_identity_sha256: 6b95dfb987bb0798ae794e75fd57bc5676fea81d4dd3323f48f1951b901426ad
-target_content_identity_sha256: 1198f3a80fcc72c059de4c04a73135e8bdbd9c84acacd7529515a9b7626c4fae
-baseline_content_identity_sha256: null
-target_documents: [{"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
+review_content_identity_sha256: d46d08f09fb66bc202e6b6dc5f5050ba8f1f4f7ca03e9a80d9b8d68dcb99dc36
+target_content_identity_sha256: 0bf90bf7fa714429a39d41ea8ced4cca86fbf5a082a8698ada658360c4c3b0a7
+baseline_content_identity_sha256: 4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945
+target_documents: [{"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "2983fac31d5067b77d0bfdcd97ccea5eed17c8c795187d3060234cc363bd0366"}]
 baseline_documents: []
 design_dependency_documents: []
 document_repository: "."
 document_path: "design/requirements.md"
-document_revision_provenance: "0000000000000000000000000000000000000000"
-document_sha256: adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e
+document_revision_provenance: "0e4d35af343d9af91805628dc4d88bf447170878"
+document_sha256: 2983fac31d5067b77d0bfdcd97ccea5eed17c8c795187d3060234cc363bd0366
 verdict: clean
-attested_at: 2026-11-03T04:49:13Z
+attested_at: 2027-01-01T14:28:35Z
 ---
 <!-- swe-design-review-attestation:v4 -->
 

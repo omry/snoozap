@@ -3,18 +3,18 @@ artifact: swe-design-review-attestation
 schema_version: 4
 scope_key: f59dfddd9d1147ab9c6cba928760189c50d00594ee2fb3663f01e04bb38a7f8a
 scope: {"kind": "path", "primary_target": "design/high-level-design.md", "repository": ".", "selector": "design/high-level-design.md"}
-review_content_identity_sha256: 039d86516e9314cd7fcfc65b19e220b7029a74c5e37eded924ebabaeb23c6063
-target_content_identity_sha256: 46980f95d9f8bb876644c705e544a4f33b474e196f3ced1ece7c14d56fdbb3b1
-baseline_content_identity_sha256: 1198f3a80fcc72c059de4c04a73135e8bdbd9c84acacd7529515a9b7626c4fae
-target_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "8906595a68f69aa9bfb9a744578e25e033add00612475a29710b9107bb3d0648"}]
-baseline_documents: [{"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
-design_dependency_documents: [{"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
+review_content_identity_sha256: 681396d7c50b065f3d72984ddec5e4b13cfaa3c8da8eabc749eb4075bb09bdcb
+target_content_identity_sha256: d5237401a19f3ff7d22cddafa6931d76dcd286087be3785cfe7fcb4c18a0a963
+baseline_content_identity_sha256: 0bf90bf7fa714429a39d41ea8ced4cca86fbf5a082a8698ada658360c4c3b0a7
+target_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "9cee431042a2e112fdcec7da565f52bef19c7bb333919ca2798b3166d52de14e"}]
+baseline_documents: [{"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "2983fac31d5067b77d0bfdcd97ccea5eed17c8c795187d3060234cc363bd0366"}]
+design_dependency_documents: [{"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "2983fac31d5067b77d0bfdcd97ccea5eed17c8c795187d3060234cc363bd0366"}]
 document_repository: "."
 document_path: "design/high-level-design.md"
-document_revision_provenance: "0000000000000000000000000000000000000000"
-document_sha256: 8906595a68f69aa9bfb9a744578e25e033add00612475a29710b9107bb3d0648
+document_revision_provenance: "0e4d35af343d9af91805628dc4d88bf447170878"
+document_sha256: 9cee431042a2e112fdcec7da565f52bef19c7bb333919ca2798b3166d52de14e
 verdict: clean
-attested_at: 2026-11-03T05:48:19Z
+attested_at: 2027-01-01T14:28:52Z
 ---
 <!-- swe-design-review-attestation:v4 -->
 

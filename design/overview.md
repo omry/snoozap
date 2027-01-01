@@ -15,8 +15,9 @@ the campaign. The TUI is split into 9.1.1, 9.1.2, 9.1.3 and 9.2. Merges and
 release publication are not authorized.
 
 Keep the local computer awake for selected work, with immediate manual controls
-and clear reasons. Build Windows first, then Mac, then Linux. Optional LAN/Tailscale
-wake is a separate wake-only role. See [requirements](requirements.md).
+and clear reasons. Build Windows first, then Mac, then Linux. An optional
+feature wakes other SnooZap computers on the same network, without a network server.
+See [requirements](requirements.md).
 
 The [architecture](high-level-design.md) uses one local Go engine, native power
 adapters, a Wails tray/window and Bubble Tea TUI. Local process/T3/HTTP/power probes
@@ -69,18 +70,26 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ✅ Done | `snoozap/8.3` | Control current-user Windows startup from Settings | 180–300 | 180–300 |
 | ↪ Replaced | `snoozap/9` | TUI with the same status and manual controls | 600–950 | 500–850 |
 | ↪ Replaced | `snoozap/9.1` | Observed TUI status, controls, history and exact ownership exit | 400–650 | 300–500 |
-| ⏳ Pending | `snoozap/9.1.1` | Bind attached IPC operations to one owner lifetime | 180–230 | 460–650 |
-| ⏳ Pending | `snoozap/9.1.2` | Basic terminal screen: live status, refresh and clean exit | 563–600 | 1,265–1,450 |
-| ⏳ Pending | `snoozap/9.1.3` | Terminal controls, timer entry, Probes and History pages | 133–190 | 344–560 |
-| ⏳ Pending | `snoozap/9.2` | Bounded TUI configuration drafts using existing candidate validation | 200–300 | 200–350 |
-| ⏳ Pending | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
-| ⏳ Pending | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
-| ⏳ Pending | `snoozap/12` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
+| ✅ Done | `snoozap/9.1.1` | Bind attached IPC operations to one owner lifetime | 180–230 | 460–650 |
+| ✅ Done | `snoozap/9.1.2` | Basic terminal screen: live status, refresh and clean exit | 563–600 | 1,265–1,450 |
+| ✅ Done | `snoozap/9.1.3` | Terminal controls, timer entry, Probes and History pages | 133–190 | 344–560 |
+| ✅ Done | `snoozap/9.2` | Bounded TUI configuration drafts using existing candidate validation | 200–300 | 200–350 |
+| ↪ Replaced | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
+| ⏳ Pending | `snoozap/10.1` | Found and remembered computers, without a network server | 500–750 | 450–800 |
+| ⏳ Pending | `snoozap/10.2` | Wake from CLI, desktop and TUI with truthful results | 450–750 | 400–750 |
+| — Removed | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
+| ⏳ Pending | `snoozap/20` | Attached desktop app never commands a replacement owner | 40–150 | 80–250 |
+| ↪ Replaced | `snoozap/12` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
+| ⏳ Pending | `snoozap/12.1` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
 | ⏳ Pending | `snoozap/13` | Mac hardware investigation and owner decision | 0–0 | 0–0 |
-| ⏳ Pending | `snoozap/14` | Mac assertions, local services and menu bar | 700–1,100 | 650–1,050 |
+| ↪ Replaced | `snoozap/14` | Mac assertions, local services and menu bar | 700–1,100 | 650–1,050 |
+| ⏳ Pending | `snoozap/14.1` | Mac assertions, local services and menu bar | 700–1,100 | 650–1,050 |
 | ⏳ Pending | `snoozap/15` | Conditional Mac closed-lid implementation | 800–1,600 | 900–1,800 |
-| ⏳ Pending | `snoozap/16` | Mac app/CLI and physical platform acceptance | 250–500 | 600–1,000 |
-| ⏳ Pending | `snoozap/17` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
-| ⏳ Pending | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
-| | **Project total** | Current slices; replaced parents excluded. | **12,408–19,390** | **15,299–23,830** |
+| ↪ Replaced | `snoozap/16` | Mac app/CLI and physical platform acceptance | 250–500 | 600–1,000 |
+| ⏳ Pending | `snoozap/16.1` | Mac app/CLI and physical platform acceptance | 250–500 | 600–1,000 |
+| ↪ Replaced | `snoozap/17` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
+| ⏳ Pending | `snoozap/17.1` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
+| ↪ Replaced | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
+| ⏳ Pending | `snoozap/18.1` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
+| | **Project total** | Current slices; replaced parents excluded. | **11,848–18,640** | **14,629–23,180** |
 <!-- awd:slice-table:end -->
