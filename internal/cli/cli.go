@@ -14,13 +14,15 @@ import (
 	"unicode"
 
 	"github.com/omry/snoozap/internal/config"
+	"github.com/omry/snoozap/internal/ipc"
 	"github.com/omry/snoozap/internal/model"
+	"github.com/omry/snoozap/internal/tui"
 )
 
 type Factory func(context.Context, string) (model.Service, error)
 type Connector func(context.Context) (model.Service, error)
 
-const usage = "Usage: snoozap run [--data-dir path] | status [--json] | mode auto|awake|allow-sleep [--for duration] | monitor on|off | config check|apply|export <path> | history [--json]|clear|export <path> | wake list|send <target-id> | stop\nOnly config check and help work without an owner. run --tui and tui become available with the TUI.\n"
+const usage = "Usage: snoozap run [--data-dir path] [--tui] | tui | status [--json] | mode auto|awake|allow-sleep [--for duration] | monitor on|off | config check|apply|export <path> | history [--json]|clear|export <path> | wake list|send <target-id> | stop\nrun --tui owns a foreground runtime; tui attaches to an existing owner.\n"
 
 func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, start Factory, attach ...Connector) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "help") {
@@ -43,6 +45,11 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			code, _ := c.execute(ctx, nil, out, stderr)
 			return code
 		}
+		if c.operation == "tui" {
+			if err := tui.CheckTerminal(in, out); err != nil {
+				return failure(stderr, err)
+			}
+		}
 		if len(attach) != 1 || attach[0] == nil {
 			fmt.Fprint(stderr, usage)
 			return 2
@@ -51,6 +58,15 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if err != nil {
 			return failure(stderr, err)
 		}
+		if c.operation == "tui" {
+			if err := ipc.EnableSingleOwner(service); err != nil {
+				return failure(stderr, err)
+			}
+			if err := tui.Run(ctx, service, in, out, false); err != nil {
+				return failure(stderr, err)
+			}
+			return 0
+		}
 		defer service.Close(context.Background())
 		code, _ := c.execute(ctx, service, out, stderr)
 		return code
@@ -58,18 +74,25 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dir := flags.String("data-dir", "", "current-user configuration directory")
-	tui := flags.Bool("tui", false, "foreground TUI (available with the TUI increment)")
+	textUI := flags.Bool("tui", false, "foreground TUI; exiting releases its runtime")
 	if err := flags.Parse(args[1:]); err != nil || len(flags.Args()) != 0 {
 		return 2
 	}
-	if *tui {
-		fmt.Fprintln(stderr, "TUI is unavailable in this increment")
-		return 1
+	if *textUI {
+		if err := tui.CheckTerminal(in, out); err != nil {
+			return failure(stderr, err)
+		}
 	}
 	service, err := start(ctx, *dir)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if *textUI {
+		if err := tui.Run(ctx, service, in, out, true); err != nil {
+			return failure(stderr, err)
+		}
+		return 0
 	}
 	code := console(ctx, service, in, out, stderr)
 	if err := service.Close(context.Background()); err != nil {
@@ -175,6 +198,7 @@ func (c command) execute(ctx context.Context, s model.Service, out, stderr io.Wr
 		return 0, false
 	case "wake", "tui":
 		// Require an existing owner, while keeping future wake authority unavailable.
+		// A running console cannot also show the screen.
 		if _, err := s.Snapshot(ctx); err != nil {
 			return failure(stderr, err), false
 		}
