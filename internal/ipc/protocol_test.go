@@ -91,6 +91,42 @@ func TestApplicationSetupStrictBoundaryAndObservationalRoundTrip(t *testing.T) {
 	}
 }
 
+type wakeService struct {
+	model.Service
+	calls atomic.Int32
+}
+
+func (s *wakeService) Wake(ctx context.Context, r model.WakeRequest) (model.WakeStatus, error) {
+	s.calls.Add(1)
+	return model.WakeStatus{Network: "Home", Failure: r.Action, Computers: []model.WakeComputer{{ID: r.ID}}}, ctx.Err()
+}
+
+func TestWakeStrictBoundaryAndRoundTrip(t *testing.T) {
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWX27"
+	s := &wakeService{Service: testEngine(t)}
+	client := NewClient(testDial(t, s))
+	defer client.Close(context.Background())
+	for _, r := range []model.WakeRequest{{Action: "list"}, {Action: "network-on"}, {Action: "network-off"}, {Action: "allow-on"}, {Action: "allow-off"}, {Action: "keep", ID: id}, {Action: "forget", ID: id}} {
+		value, err := client.Wake(context.Background(), r)
+		if err != nil || value.Failure != r.Action || value.Computers[0].ID != r.ID {
+			t.Fatal(r, value, err)
+		}
+	}
+	calls := s.calls.Load()
+	for _, raw := range []string{``, `null`, `{}`, `{"action":"send","id":"` + id + `"}`, `{"action":"list","id":"` + id + `"}`, `{"action":"keep"}`, `{"action":"keep","id":"short"}`, `{"action":"keep","id":"abcdefghijklmnopqrstuvwxyz"}`,
+		`{"action":"forget","id":"ABCDEFGHIJKLMNOPQRSTUVWX28"}`, `{"action":"list","action":"list"}`, `{"Action":"list"}`, `{"action":"list","address":"02-00-5e-10-00-01"}`, `{"action":"list","id":null}`} {
+		if _, failure := execute(context.Background(), s, request{Operation: "wake", Args: []byte(raw)}); failure == nil || failure.Code != "invalid-input" {
+			t.Errorf("admitted %s", raw)
+		}
+	}
+	if _, err := client.Wake(context.Background(), model.WakeRequest{Action: "send", ID: id}); err != model.ErrInvalidInput || s.calls.Load() != calls {
+		t.Fatal(err)
+	}
+	if _, failure := execute(context.Background(), testEngine(t), request{Operation: "wake", Args: []byte(`{"action":"list"}`)}); failure == nil || failure.Code != "unavailable" {
+		t.Fatal(failure)
+	}
+}
+
 func (testPower) SetRequired(context.Context, bool) error { return nil }
 func (testPower) Close() error                            { return nil }
 func testEngine(t *testing.T) *engine.Engine {
@@ -827,10 +863,12 @@ public static class SnooZapNamespaceContinuity {
    IntPtr h=CreateNamedPipe(@"\\.\pipe\"+name,0x40080003,8,16,65536,65536,5000,IntPtr.Zero);
    int error=Marshal.GetLastWin32Error();
    if(h!=new IntPtr(-1)) {CloseHandle(h);throw new Exception("Protected pipe name became unowned during handoff");}
-   if(error!=5) throw new Exception("First-instance rejection was not access denied: "+error);
-   attempts++;
+   // ERROR_PIPE_BUSY: every permitted instance is in use, so the name is still owned.
+   if(error!=5 && error!=231) throw new Exception("First-instance rejection was not access denied: "+error);
+   if(error==5) attempts++;
   } while(!churn.IsCompleted && attempts<100000);
   if(!churn.Wait(5000))throw new Exception("Bounded disconnect churn timed out");
+  if(attempts==0)throw new Exception("No first-instance attempt was denied");
   return "PASS protected namespace retained; first-instance rejections="+attempts;
  }
 }

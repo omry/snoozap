@@ -22,6 +22,7 @@ import (
 	"github.com/omry/snoozap/internal/platform/windows"
 	"github.com/omry/snoozap/internal/probe"
 	t3probe "github.com/omry/snoozap/internal/probe/t3"
+	"github.com/omry/snoozap/internal/wake"
 	winsys "golang.org/x/sys/windows"
 )
 
@@ -41,6 +42,7 @@ type runtimeOwner struct {
 	// IDs whose prior configuration reference was removed but cleanup failed.
 	t3Pending map[string]struct{}
 	dir       string
+	wake      *wake.Memory
 }
 
 type t3SetupSession struct {
@@ -110,6 +112,7 @@ func (r *runtimeOwner) Execute(ctx context.Context, cmd model.Command) (model.Sn
 	}
 	if cmd.Operation == "stop" {
 		r.setupCancel()
+		r.wake.Close()
 	}
 	if (cmd.Operation == "config" || cmd.Operation == "stop") && r.t3Session != nil {
 		r.t3Session.cancel()
@@ -366,6 +369,11 @@ func (r *runtimeOwner) SetupApplication(ctx context.Context, request model.Appli
 	return value, nil
 }
 
+// Wake is independent of the engine: no result changes sleep prevention.
+func (r *runtimeOwner) Wake(ctx context.Context, request model.WakeRequest) (model.WakeStatus, error) {
+	return r.wake.Wake(ctx, request)
+}
+
 func (r *runtimeOwner) Close(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -410,7 +418,10 @@ func (r *runtimeOwner) Close(ctx context.Context) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	r.once.Do(func() { r.err = errors.Join(r.listener.Close(), r.lifecycle.Close(), r.owner.Close()) })
+	r.once.Do(func() {
+		r.wake.Close()
+		r.err = errors.Join(r.listener.Close(), r.lifecycle.Close(), r.owner.Close())
+	})
 	return errors.Join(err, r.err, cleanupErr)
 }
 func Start(ctx context.Context, dir string) (model.Service, error) {
@@ -464,9 +475,12 @@ func Start(ctx context.Context, dir string) (model.Service, error) {
 	service := engine.New(ctx, power, windows.Clock{}, message, options)
 	setupCtx, setupCancel := context.WithCancel(ctx)
 	runtime := &runtimeOwner{Service: service, owner: owner, lifecycle: lifecycle, setupCtx: setupCtx, setupCancel: setupCancel, processes: processes, t3: t3, dir: dir}
+	name, _ := os.Hostname()
+	runtime.wake = wake.Start(windows.Wake{Dir: dir}, name)
 	listener, err := ipc.Listen(ctx, runtime)
 	if err != nil {
 		setupCancel()
+		runtime.wake.Close()
 		service.Close(context.Background())
 		lifecycle.Close()
 		owner.Close()

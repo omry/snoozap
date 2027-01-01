@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -22,7 +23,7 @@ import (
 type Factory func(context.Context, string) (model.Service, error)
 type Connector func(context.Context) (model.Service, error)
 
-const usage = "Usage: snoozap run [--data-dir path] [--tui] | tui | status [--json] | mode auto|awake|allow-sleep [--for duration] | monitor on|off | config check|apply|export <path> | history [--json]|clear|export <path> | wake list|send <target-id> | stop\nrun --tui owns a foreground runtime; tui attaches to an existing owner.\n"
+const usage = "Usage: snoozap run [--data-dir path] [--tui] | tui | status [--json] | mode auto|awake|allow-sleep [--for duration] | monitor on|off | config check|apply|export <path> | history [--json]|clear|export <path> | wake list|keep <id>|forget <id>|network on|off|allow on|off | stop\nrun --tui owns a foreground runtime; tui attaches to an existing owner.\n"
 
 func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, start Factory, attach ...Connector) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "help") {
@@ -107,6 +108,7 @@ type command struct {
 	cmd       model.Command
 	path      string
 	json      bool
+	wake      model.WakeRequest
 }
 
 func parseCommand(args []string) (command, error) {
@@ -169,11 +171,20 @@ func parseCommand(args []string) (command, error) {
 		default:
 			return invalid()
 		}
-	case args[0] == "wake" && (len(args) == 2 && args[1] == "list" || len(args) == 3 && args[1] == "send"):
-		c.operation = "wake"
+	case args[0] == "wake" && len(args) == 2 && args[1] == "list":
+		c.wake.Action = "list"
+	case args[0] == "wake" && len(args) == 3 && (args[1] == "network" || args[1] == "allow"):
+		c.wake.Action = args[1] + "-" + args[2]
+	case args[0] == "wake" && len(args) == 3 && (args[1] == "keep" || args[1] == "forget"):
+		c.wake = model.WakeRequest{Action: args[1], ID: args[2]}
+	case args[0] == "wake" && len(args) == 3 && args[1] == "send":
+		c.operation = "wake send"
 	case args[0] == "tui" && len(args) == 1:
 		c.operation = "tui"
 	default:
+		return invalid()
+	}
+	if c.operation == "wake" && !c.wake.Valid() {
 		return invalid()
 	}
 	return c, nil
@@ -196,8 +207,22 @@ func (c command) execute(ctx context.Context, s model.Service, out, stderr io.Wr
 			return 1, true
 		}
 		return 0, false
-	case "wake", "tui":
-		// Require an existing owner, while keeping future wake authority unavailable.
+	case "wake":
+		control, ok := s.(model.WakeControl)
+		if !ok {
+			return failure(stderr, model.ErrUnavailable), false
+		}
+		status, err := control.Wake(ctx, c.wake)
+		if err != nil {
+			return failure(stderr, err), false
+		}
+		if status.Failure != "" {
+			fmt.Fprintln(stderr, status.Failure)
+			return 1, false
+		}
+		return outputResult(writeWake(out, status))
+	case "wake send", "tui":
+		// Require an existing owner, while sending a packet stays unavailable.
 		// A running console cannot also show the screen.
 		if _, err := s.Snapshot(ctx); err != nil {
 			return failure(stderr, err), false
@@ -279,6 +304,31 @@ func (c command) execute(ctx context.Context, s model.Service, out, stderr io.Wr
 	}
 	return code, false
 }
+
+// writeWake shows names as one quoted value, because other computers choose them.
+func writeWake(out io.Writer, s model.WakeStatus) error {
+	onOff := map[bool]string{true: "on", false: "off"}
+	network := "no network"
+	if s.Network != "" {
+		network = strconv.Quote(s.Network)
+	}
+	text := fmt.Sprintf("Wake on this network (%s): %s\nAllow this computer to be woken: %s, announced now: %t\n", network, onOff[s.Enabled], onOff[s.Allowed], s.Announced)
+	if s.Reason != "" {
+		text += "Unavailable: " + s.Reason + "\n"
+	}
+	if s.Full {
+		text += "The list is full: forget a computer to remember another one\n"
+	}
+	for _, c := range s.Computers {
+		text += fmt.Sprintf("%s %s state=%s last_seen=%s kept=%t address=%s", c.ID, strconv.Quote(c.Name), c.State, c.LastSeen.Local().Format(time.RFC3339), c.Kept, c.Address)
+		if c.OtherAddress != "" {
+			text += " announces=" + c.OtherAddress + " (forget it to accept the new address)"
+		}
+		text += "\n"
+	}
+	_, err := io.WriteString(out, text)
+	return err
+}
 func errorCode(err error) int {
 	if errors.Is(err, model.ErrNoInstance) {
 		return 3
@@ -302,7 +352,7 @@ type input struct {
 }
 
 func console(ctx context.Context, service model.Service, in io.Reader, out, stderr io.Writer) int {
-	if _, err := fmt.Fprintln(out, "SnooZap manual console. Enter mode awake [--for 15m], mode auto, mode allow-sleep, monitor on|off, config check|apply|export <path>, history [--json]|clear|export <path>, status --json, or stop."); err != nil {
+	if _, err := fmt.Fprintln(out, "SnooZap manual console. Enter mode awake [--for 15m], mode auto, mode allow-sleep, monitor on|off, config check|apply|export <path>, history [--json]|clear|export <path>, wake list|keep|forget|network|allow, status --json, or stop."); err != nil {
 		return 1
 	}
 	initial, err := service.Snapshot(ctx)
