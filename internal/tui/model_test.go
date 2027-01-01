@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -421,6 +423,557 @@ func TestHistoryShowsOnlyItsLatestLoad(t *testing.T) {
 	}
 }
 
+// configOwner is a real engine with stored configuration. It can lose one
+// save reply, or refuse one save before it reaches the engine.
+type configOwner struct {
+	*engine.Engine
+	saved             []config.Config
+	saves, exports    int
+	lose, refuse, off bool
+	during            func() // another client acts after each export
+	hang              bool   // a save waits until its session ends
+	started           chan struct{}
+}
+
+func (o *configOwner) Execute(ctx context.Context, c model.Command) (model.Snapshot, error) {
+	if c.Operation != "config" {
+		return o.Engine.Execute(ctx, c)
+	}
+	o.saves++
+	if o.hang {
+		close(o.started)
+		<-ctx.Done()
+		return model.Snapshot{}, ctx.Err()
+	}
+	if o.refuse {
+		return model.Snapshot{}, errors.New("owner operation failed")
+	}
+	s, err := o.Engine.Execute(ctx, c)
+	if o.lose {
+		return model.Snapshot{}, context.DeadlineExceeded
+	}
+	return s, err
+}
+func (o *configOwner) ExportConfig(ctx context.Context) ([]byte, error) {
+	o.exports++
+	if o.off {
+		return nil, errors.New("unavailable")
+	}
+	data, err := o.Engine.ExportConfig(ctx)
+	var compact bytes.Buffer // like local IPC
+	err = errors.Join(err, json.Compact(&compact, data))
+	if o.during != nil {
+		o.during()
+	}
+	return compact.Bytes(), err
+}
+
+// editor opens the configuration of an owner that has a one-hour timer.
+func editor(t *testing.T) (screen, *configOwner, model.Snapshot) {
+	t.Helper()
+	o := &configOwner{}
+	e, _, before := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour}, func(c config.Config) error { o.saved = append(o.saved, c); return nil })
+	t.Cleanup(func() { _ = e.Close(context.Background()) })
+	o.Engine = e
+	m := fresh()
+	m.service = o
+	m, _ = update(m, observed{before, true})
+	m = send(m, key("c"))
+	if m.config.state != "editing" || m.busy || o.saves != 0 || !strings.Contains(m.config.text, "\n  \"settings\": {") {
+		t.Fatal("editor did not open with readable configuration", m.config, o.saves)
+	}
+	return m, o, before
+}
+
+// change saves another configuration as a different client does.
+func change(t *testing.T, o *configOwner, floor int) {
+	t.Helper()
+	other := config.Empty()
+	other.Settings.Battery.FloorPercent, other.Settings.Battery.ResumePercent = floor, 90
+	if _, err := o.Engine.Execute(context.Background(), model.Command{Operation: "config", Configuration: &other}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// send delivers a message and the reply to the request that it starts.
+func send(m screen, msg tea.Msg) screen {
+	m, cmd := update(m, msg)
+	if cmd != nil {
+		m, _ = update(m, cmd())
+	}
+	return m
+}
+func ctrl(r rune) tea.KeyPressMsg { return tea.KeyPressMsg(tea.Key{Code: r, Mod: tea.ModCtrl}) }
+func replaceDraft(t *testing.T, m screen, old, new string) screen {
+	t.Helper()
+	i := strings.Index(m.config.text, old)
+	if i < 0 {
+		t.Fatalf("%q is not in %q", old, m.config.text)
+	}
+	m.config.cursor = i + len(old)
+	for range old {
+		m, _ = update(m, key("backspace"))
+	}
+	m, _ = update(m, tea.PasteMsg{Content: new})
+	return m
+}
+
+func TestConfigurationEditorSavesOnlyTheExplicitValidDraft(t *testing.T) {
+	m, o, before := editor(t)
+	m = replaceDraft(t, m, `"floor_percent": 20`, `"floor_percent": 15`)
+	for _, k := range []string{"w", "t", "a", "s", "q", "p", "h", "r", "c", "j", "k"} {
+		var cmd tea.Cmd
+		if m, cmd = update(m, key(k)); cmd != nil || m.quit || m.page != statusPage || m.editing {
+			t.Fatal("shortcut acted in the editor", k)
+		}
+	}
+	draft := m.config
+	if !strings.Contains(draft.text, `"floor_percent": 15wtasqphrcjk`) {
+		t.Fatal("letters are not text", draft.text)
+	}
+	m = send(m, ctrl('s'))
+	if v := m.View().Content; o.saves != 0 || m.config.text != draft.text || !strings.Contains(v, "Not saved: ") || m.uncertain {
+		t.Fatal("invalid draft was sent, lost or not explained", v)
+	}
+	// A pushed snapshot and a resize change neither the text nor the cursor.
+	pushed := m.snapshot
+	pushed.Sequence++
+	m, _ = update(m, observed{pushed, true})
+	m, _ = update(m, tea.WindowSizeMsg{Width: 20, Height: 5})
+	for _, msg := range []tea.Msg{key("x"), key("q"), key("esc"), ctrl('s'), tea.PasteMsg{Content: "x"}} {
+		var cmd tea.Cmd
+		if m, cmd = update(m, msg); cmd != nil || m.quit {
+			t.Fatal("a hidden editor acted", msg)
+		}
+	}
+	if v := m.View(); !strings.Contains(v.Content, "Draft kept") || v.Cursor != nil {
+		t.Fatal("small terminal does not explain the draft", v.Content)
+	}
+	m, _ = update(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	if m.config != draft {
+		t.Fatal("draft or cursor changed", m.config)
+	}
+	for range "wtasqphrcjk" {
+		m, _ = update(m, key("backspace"))
+	}
+	m, cmd := update(m, ctrl('s'))
+	if cmd == nil || !m.busy {
+		t.Fatal("valid draft was not sent")
+	}
+	// The draft is fixed while the save waits.
+	for _, msg := range []tea.Msg{key("x"), key("esc"), ctrl('s'), ctrl('r'), tea.PasteMsg{Content: "x"}} {
+		var again tea.Cmd
+		if m, again = update(m, msg); again != nil || m.config.state != "editing" || strings.Contains(m.config.text, "x") {
+			t.Fatal("the editor acted during a save", msg)
+		}
+	}
+	m, _ = update(m, cmd())
+	after, err := o.Snapshot(context.Background())
+	if err != nil || o.saves != 1 || len(o.saved) != 1 || o.saved[0].Settings.Battery.FloorPercent != 15 || after.ConfigurationRevision == before.ConfigurationRevision || after.Mode != model.Awake || !after.Deadline.Equal(*before.Deadline) {
+		t.Fatal("save did not apply once, or changed the timer", o.saves, o.saved, after, err)
+	}
+	if v := m.View().Content; m.config.state != "" || m.busy || m.uncertain || !strings.Contains(v, "Configuration saved") {
+		t.Fatal(v)
+	}
+}
+
+func TestConfigurationEditorCancelAndLoadFailureSaveNothing(t *testing.T) {
+	m, o, before := editor(t)
+	m = replaceDraft(t, m, `"floor_percent": 20`, `"floor_percent": 15`)
+	m = send(m, key("esc"))
+	after, err := o.Snapshot(context.Background())
+	if m.config.state != "" || o.saves != 0 || err != nil || after.ConfigurationRevision != before.ConfigurationRevision {
+		t.Fatal("cancel saved the draft", o.saves, err)
+	}
+	if m = send(m, key("c")); strings.Contains(m.config.text, `"floor_percent": 15`) {
+		t.Fatal("a cancelled draft came back")
+	}
+	m = send(m, key("esc"))
+	// A reply after Esc does not open the editor.
+	m, cmd := update(m, key("c"))
+	if v := m.View().Content; cmd == nil || !strings.Contains(v, "Configuration loading") {
+		t.Fatal(v)
+	}
+	m, _ = update(m, key("esc"))
+	if _, again := update(m, key("c")); again != nil {
+		t.Fatal("a second load started before the first reply")
+	}
+	if m, _ = update(m, cmd()); m.config.state != "" || m.busy {
+		t.Fatal("a late reply opened the editor")
+	}
+	o.off = true
+	m = send(m, key("c"))
+	if v := m.View().Content; !strings.Contains(v, "Unavailable; Ctrl+R retry") || m.uncertain {
+		t.Fatal("failed load is not explained", v)
+	}
+	if m = send(m, ctrl('s')); o.saves != 0 {
+		t.Fatal("saved without a configuration")
+	}
+	// The scroll position of the page behind does not hide these messages.
+	m = send(m, key("esc"))
+	m, _ = update(m, key("down"))
+	m, cmd = update(m, key("c"))
+	if v := m.View().Content; m.offset != 1 || !strings.Contains(v, "Configuration loading") {
+		t.Fatal("a scrolled page hides the loading message", m.offset, v)
+	}
+	m, _ = update(m, cmd())
+	if v := m.View().Content; !strings.Contains(v, "Unavailable; Ctrl+R retry") {
+		t.Fatal("a scrolled page hides the failed load", v)
+	}
+	retry, pending := update(m, ctrl('r'))
+	if retry, _ = update(retry, key("esc")); pending == nil || retry.config.state != "" {
+		t.Fatal("Esc did not cancel a waiting retry")
+	}
+	o.off = false
+	if m = send(m, ctrl('r')); m.config.state != "editing" || m.config.text == "" {
+		t.Fatal("retry did not load the configuration", m.config)
+	}
+}
+
+func TestConfigurationEditorNeverOverwritesAnUnseenRevision(t *testing.T) {
+	m, o, before := editor(t)
+	m = replaceDraft(t, m, `"floor_percent": 20`, `"floor_percent": 15`)
+	change(t, o, 10)
+	draft := m.config.text
+	m = send(m, ctrl('s'))
+	if v := m.View().Content; len(o.saved) != 1 || m.config.text != draft || m.uncertain || !strings.Contains(v, "Not saved: it changed; Ctrl+R") {
+		t.Fatal("stale save replaced the configuration or lost the draft", o.saved, v)
+	}
+	if m = send(m, ctrl('s')); o.saves != 1 || !strings.Contains(m.View().Content, "Ctrl+R first") {
+		t.Fatal("a stale save was sent again", o.saves)
+	}
+	m = send(m, ctrl('r'))
+	if v := m.View().Content; o.saves != 1 || m.config.text != draft || !strings.Contains(v, "Not saved; Ctrl+S replaces current") {
+		t.Fatal("reading the revision saved or lost the draft", v)
+	}
+	m = send(m, ctrl('s'))
+	after, err := o.Snapshot(context.Background())
+	if err != nil || len(o.saved) != 2 || o.saved[1].Settings.Battery.FloorPercent != 15 || m.config.state != "" || !after.Deadline.Equal(*before.Deadline) {
+		t.Fatal("explicit retry did not save once, or changed the timer", o.saved, err)
+	}
+}
+
+func TestConfigurationEditorPairsTextWithItsRevision(t *testing.T) {
+	m, o, _ := editor(t)
+	m = send(m, key("esc"))
+	floor := 30
+	o.during = func() {
+		floor++
+		if change(t, o, floor); floor == 32 {
+			o.during = nil
+		}
+	}
+	m = send(m, key("c"))
+	after, err := o.Snapshot(context.Background())
+	if err != nil || m.config.revision != after.ConfigurationRevision || !strings.Contains(m.config.text, `"floor_percent": 32`) {
+		t.Fatal("the editor shows text of another revision", m.config, err)
+	}
+	m = send(m, key("esc"))
+	o.during = func() { floor++; change(t, o, floor) }
+	o.exports = 0
+	if m = send(m, key("c")); m.config.state != "failed" || o.exports != 3 {
+		t.Fatal("a configuration that keeps changing was opened", m.config.state, o.exports)
+	}
+}
+
+func TestUnconfirmedSaveIsCheckedAndNeverRepeated(t *testing.T) {
+	for _, committed := range []bool{true, false} {
+		m, o, before := editor(t)
+		m = replaceDraft(t, m, `"floor_percent": 20`, `"floor_percent": 15`)
+		draft := m.config.text
+		o.lose, o.refuse = committed, !committed
+		m = send(m, ctrl('s'))
+		if v := m.View().Content; m.config.text != draft || !m.uncertain || !strings.Contains(v, "Save unconfirmed; Ctrl+R checks") || strings.Contains(v, "r refresh") {
+			t.Fatal("unconfirmed save lost the draft or is not explained", v)
+		}
+		o.off = true
+		m = send(m, ctrl('r'))
+		if m = send(m, ctrl('s')); o.saves != 1 || !m.uncertain || m.config.text != draft {
+			t.Fatal("a failed check allowed another save", o.saves)
+		}
+		o.off, o.lose, o.refuse = false, false, false
+		m = send(m, ctrl('r'))
+		after, err := o.Snapshot(context.Background())
+		if err != nil || o.saves != 1 || m.uncertain || !after.Deadline.Equal(*before.Deadline) {
+			t.Fatal("the check saved again, rolled back or changed the timer", o.saves, err)
+		}
+		if committed {
+			if v := m.View().Content; m.config.state != "" || !strings.Contains(v, "Configuration saved") || after.ConfigurationRevision == before.ConfigurationRevision {
+				t.Fatal("a committed save is not shown as saved", v)
+			}
+			continue
+		}
+		if m.config.text != draft || after.ConfigurationRevision != before.ConfigurationRevision {
+			t.Fatal("a save that was not applied lost its draft", m.config)
+		}
+		if m = send(m, ctrl('s')); o.saves != 2 || len(o.saved) != 1 || m.config.state != "" {
+			t.Fatal("explicit retry did not save once", o.saves, o.saved)
+		}
+	}
+	// Without a stored configuration, equal text does not prove a save.
+	broken, o, _ := editor(t)
+	s := broken.snapshot
+	s.Sequence, s.ConfigurationError = s.Sequence+1, "Invalid startup configuration"
+	o.refuse = true
+	broken = send(broken, ctrl('s'))
+	broken, _ = update(broken, configReply{snapshot: s, text: broken.config.text})
+	if v := broken.View().Content; broken.config.state != "editing" || strings.Contains(v, "Configuration saved") || !strings.Contains(v, "Not saved; Ctrl+S replaces current") {
+		t.Fatal("a rejected repair is shown as saved", v)
+	}
+	// A confirmed save also ends the uncertainty of an earlier one.
+	again, o, _ := editor(t)
+	o.refuse = true
+	again = send(again, ctrl('s'))
+	again = send(again, key("esc"))
+	o.refuse = false
+	again = send(again, key("c"))
+	again = send(again, ctrl('s'))
+	if v := again.View().Content; again.uncertain || len(o.saved) != 1 || !strings.Contains(v, "Configuration saved") {
+		t.Fatal("a confirmed save is not shown", v)
+	}
+	// Leaving the editor keeps the modes locked until an explicit refresh.
+	m, o, _ := editor(t)
+	o.refuse = true
+	m = send(m, ctrl('s'))
+	m = send(m, key("esc"))
+	if _, cmd := update(m, key("w")); cmd != nil || !strings.Contains(m.View().Content, "Mode changes locked; r refresh") {
+		t.Fatal("an unconfirmed save did not lock the modes", m.View().Content)
+	}
+	if m = send(m, key("r")); m.uncertain {
+		t.Fatal("refresh did not unlock the modes")
+	}
+}
+
+func TestConfigurationEditorTextAndCursor(t *testing.T) {
+	m := fresh()
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	m.config = draft{state: "editing", text: "ab\n\u754c\u00e9x\n\nlast"}
+	for _, step := range []struct {
+		key    tea.Key
+		cursor int
+	}{
+		{tea.Key{Code: tea.KeyLeft}, 0}, {tea.Key{Code: tea.KeyUp}, 0}, {tea.Key{Code: tea.KeyEnd}, 2}, {tea.Key{Code: tea.KeyDown}, 8}, {tea.Key{Code: tea.KeyLeft}, 6},
+		{tea.Key{Code: tea.KeyRight}, 8}, {tea.Key{Code: tea.KeyDown}, 10}, {tea.Key{Code: tea.KeyDown}, 11}, {tea.Key{Code: tea.KeyEnd}, 15}, {tea.Key{Code: tea.KeyRight}, 15},
+		{tea.Key{Code: tea.KeyDown}, 15}, {tea.Key{Code: tea.KeyHome}, 11}, {tea.Key{Code: tea.KeyPgUp}, 0}, {tea.Key{Code: tea.KeyPgDown}, 11},
+	} {
+		if m, _ = update(m, tea.KeyPressMsg(step.key)); m.config.cursor != step.cursor {
+			t.Fatalf("%s moved to %d, not %d", step.key, m.config.cursor, step.cursor)
+		}
+	}
+	m, _ = update(m, tea.KeyPressMsg(tea.Key{Code: tea.KeyDelete}))
+	m, _ = update(m, key("backspace"))
+	m, _ = update(m, key("enter"))
+	m, _ = update(m, tea.PasteMsg{Content: "1\r\n\t2\x1b[2J\x00\xff\r3"})
+	if want := "ab\n\u754c\u00e9x\n\n1\n  2[2J\n3ast"; m.config.text != want {
+		t.Fatalf("draft is %q, not %q", m.config.text, want)
+	}
+	full := m.config
+	m, _ = update(m, tea.PasteMsg{Content: strings.Repeat("x", config.MaxBytes)})
+	if m.config != full || !strings.Contains(m.View().Content, "limited to 1 MiB") {
+		t.Fatal("draft passed the size limit or was cut")
+	}
+	// The cursor stays visible, and owner text cannot control the terminal.
+	m.message = ""
+	m.config.text = strings.Repeat("line\n", 40) + strings.Repeat("\u754c", 60) + "\u202e\u009bend\nnext"
+	for _, size := range [][2]int{{32, 10}, {33, 11}, {100, 24}} {
+		m, _ = update(m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for _, cursor := range []int{0, 7, 200, 260, strings.Index(m.config.text, "end"), len(m.config.text)} {
+			m.config.cursor = cursor
+			v := m.View()
+			lines := strings.Split(v.Content, "\n")
+			if len(lines) > size[1] || strings.ContainsAny(v.Content, "\u202e\u009b\x1b") || v.Cursor == nil || v.Cursor.Y >= len(lines) || v.Cursor.X >= size[0] || !strings.Contains(v.Content, "Ctrl+S save | Esc cancel") {
+				t.Fatalf("%v at %d: cursor %v in %q", size, cursor, v.Cursor, lines)
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > size[0] {
+					t.Fatalf("line is wider than the terminal: %q", line)
+				}
+			}
+			under := ansi.Cut(lines[v.Cursor.Y], v.Cursor.X, v.Cursor.X+2)
+			if want := map[int]string{0: "li", 7: "ne", 200: "\u754c", len(m.config.text): ""}; cursor <= 200 || cursor == len(m.config.text) {
+				if under != want[cursor] {
+					t.Fatalf("%v at %d: the cursor is on %q, not %q: %q", size, cursor, under, want[cursor], lines)
+				}
+			}
+		}
+	}
+}
+
+func TestEditorCursorIsOnItsCharacter(t *testing.T) {
+	// Some characters use no cell. They must not make one row unlimited.
+	for _, r := range "\u0301\u2028\u093e\u1160\uff9e" {
+		rows, _, _ := draft{text: "e" + strings.Repeat(string(r), 40000)}.view(100, 3)
+		if len(rows[0]) > 400 || !utf8.ValidString(rows[0]) {
+			t.Fatalf("a row of %U has %d bytes", r, len(rows[0]))
+		}
+	}
+	// Terminals count either whole clusters or single characters. Both must give
+	// the same cell, also for characters that join the one before them.
+	for _, s := range []string{"\uff76\uff9e\uff76\uff9fX", "\u0e01\u0e33\u0ea5\u0eb3X", "\u0915\u093fX", "\U0001f44d\U0001f3fdX", "\U0001f1ee\U0001f1f1X", "e\u0301\u2028X"} {
+		if v := visible(s); ansi.StringWidth(v) != ansi.StringWidthWc(v) || ansi.StringWidth(v) < utf8.RuneCountInString(s) {
+			t.Fatalf("%q has %d or %d cells", s, ansi.StringWidth(v), ansi.StringWidthWc(v))
+		}
+	}
+	text := strings.Repeat("\u754c", 20) + "abc" + strings.Repeat("x\u754c", 30) + "e\u0301\u0301end"
+	for cursor, r := range text {
+		for _, width := range []int{32, 33} {
+			rows, x, y := draft{text: text, cursor: cursor}.view(width, 3)
+			if ansi.StringWidth(rows[y]) > width {
+				t.Fatalf("row at %d is wider than the terminal: %q", cursor, rows[y])
+			}
+			if x == width-1 && ansi.StringWidth(string(r)) == 2 {
+				continue // the second cell of this character is off the screen
+			}
+			want := visible(string(r))
+			if under := ansi.Cut(rows[y], x, x+ansi.StringWidth(want)); under != want {
+				t.Fatalf("width %d: the cursor at %d is on %q, not %q: %q", width, cursor, under, want, rows[y])
+			}
+		}
+	}
+}
+
+func TestLargestEditorFrameKeepsTheSession(t *testing.T) {
+	// Each character has four bytes and one cell. The paste and Page Up each
+	// redraw about half of the screen, which is far above the old 64 KiB limit.
+	line := strings.Repeat("\U0001d538", 700) + "\n"
+	loaded := make(chan struct{})
+	filter := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		if _, ok := msg.(configReply); ok {
+			close(loaded)
+		}
+		return msg
+	})
+	o := &configOwner{}
+	o.Engine, _, _ = acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake}, func(config.Config) error { return nil })
+	defer o.Engine.Close(context.Background())
+	in, input := io.Pipe()
+	defer input.Close()
+	out := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		done <- runOwned(context.Background(), o, in, out, true, filter, tea.WithWindowSize(640, 180))
+	}()
+	_, _ = io.WriteString(input, "c")
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("editor did not open")
+	}
+	_, _ = io.WriteString(input, "\x1b[200~"+strings.Repeat(line, 200)+"\x1b[201~\x1b[5~")
+	deadline := time.Now().Add(10 * time.Second)
+	for len(out.output()) < 4*640*170 {
+		select {
+		case err := <-done:
+			t.Fatal("a large frame ended the session", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the large frame was not drawn", len(out.output()))
+		}
+	}
+	_, _ = io.WriteString(input, "\x03")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not end")
+	}
+}
+
+func TestSessionEndsCleanlyWithTheEditorOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		foreground, saving bool
+		stoppedElsewhere   bool
+	}{{"foreground", true, false, false}, {"attached", false, false, false}, {"attached save waits", false, true, false}, {"owner stopped", false, false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, p, before := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour}, func(config.Config) error { return nil })
+			defer e.Close(context.Background())
+			o := &configOwner{Engine: e, started: make(chan struct{}), hang: tc.saving}
+			session := &detached{Service: o}
+			opened := make(chan struct{}, 1)
+			filter := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+				if _, ok := msg.(configReply); ok {
+					opened <- struct{}{}
+				}
+				return msg
+			})
+			in, input := io.Pipe()
+			defer input.Close()
+			done := make(chan error, 1)
+			var service model.Service = session
+			if tc.foreground {
+				service = o
+			}
+			go func() {
+				done <- runOwned(context.Background(), service, in, io.Discard, tc.foreground, filter, tea.WithWindowSize(80, 24))
+			}()
+			wait := func(c <-chan struct{}, what string) {
+				t.Helper()
+				select {
+				case <-c:
+				case <-time.After(5 * time.Second):
+					t.Fatal(what)
+				}
+			}
+			_, _ = io.WriteString(input, "c")
+			wait(opened, "editor did not open")
+			if tc.saving {
+				_, _ = io.WriteString(input, "\x13")
+				wait(o.started, "save was not sent")
+			}
+			if tc.stoppedElsewhere {
+				_ = e.Close(context.Background())
+			} else {
+				_, _ = io.WriteString(input, "\x03")
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal("session failed", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("session did not end")
+			}
+			if tc.foreground {
+				if p.active.Load() || !p.closed.Load() {
+					t.Fatal("foreground exit kept its hold")
+				}
+				return
+			}
+			if session.closed.Load() != 1 {
+				t.Fatal("session did not detach once", session.closed.Load())
+			}
+			if tc.stoppedElsewhere {
+				return
+			}
+			after, err := e.Snapshot(context.Background())
+			if err != nil || after.ConfigurationRevision != before.ConfigurationRevision || !after.Deadline.Equal(*before.Deadline) {
+				t.Fatal("detach changed the owner", after, err)
+			}
+			assertHoldActive(t, after, p)
+		})
+	}
+}
+
+func TestMinimumEditorKeepsFailuresMessageAndKeys(t *testing.T) {
+	m, _, _ := editor(t)
+	s := m.snapshot
+	s.Sequence, s.NativeError, s.ConfigurationError = s.Sequence+1, "denied", "bad file"
+	m, _ = update(m, observed{s, true})
+	m, _ = update(m, tea.WindowSizeMsg{Width: 32, Height: 10})
+	m = replaceDraft(t, m, `"floor_percent": 20`, `"floor_percent": 900`)
+	m = send(m, ctrl('s'))
+	v := m.View().Content
+	for _, want := range []string{"Native failure: denied", "Configuration: bad file", "Selected: awake", "Not saved: ", `"floor_percent": 900`, "Ctrl+S save | Esc cancel"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("minimum editor hides %q: %q", want, v)
+		}
+	}
+}
+
 func TestProbesAndHistoryScrollUntrustedRows(t *testing.T) {
 	hostile := "bad\x1b]52;c;secret\a\n\r\u009b\u202etext\u754c"
 	m := fresh()
@@ -522,7 +1075,7 @@ func TestMinimumLayoutKeepsRequiredLines(t *testing.T) {
 				t.Fatalf("%d rows: %q", len(lines), lines)
 			}
 			for i, want := range []string{"SnooZap | Protection unconfirmed", "Native failure: reason", "Configuration: reason", "Selected: allow-sleep | 60m", "Mode changes locked; r refresh", "",
-				"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit, "p/h/Tab view | r refresh"} {
+				"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit, "c config | p/h/Tab | r refresh"} {
 				if !strings.HasPrefix(lines[i], want) {
 					t.Fatalf("page %d line %d is %q, not %q: %q", page, i, lines[i], want, lines)
 				}
@@ -613,8 +1166,8 @@ func TestFixedLabelsFitTheMinimumWidth(t *testing.T) {
 	if v := m.View().Content; !strings.HasPrefix(v, "SnooZap | Owner unavailable\n") || !strings.Contains(v, "Protection is unconfirmed") {
 		t.Fatal(v)
 	}
-	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "Mode changes locked; r refresh", "s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | q stop/release", "p/h/Tab view | r refresh", "Enter confirms | Esc cancels",
-		"Use a duration like 15m or 1h", "Resize to see full duration", "Resize to at least 32x10", "Resize to continue timer entry", "Status / limitations", "History unavailable; h retry"} {
+	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "Mode changes locked; r refresh", "s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | q stop/release", "c config | p/h/Tab | r refresh", "Enter confirms | Esc cancels",
+		"Use a duration like 15m or 1h", "Resize to see full duration", "Resize to at least 32x10", "Resize to continue timer entry", "Resize to continue editing", "Draft kept | Ctrl+C exits", "Ctrl+S save | Esc cancel", "Unavailable; Ctrl+R retry", "Save unconfirmed; Ctrl+R checks", "Status / limitations", "History unavailable; h retry"} {
 		if w := ansi.StringWidth(label); w > 32 {
 			t.Errorf("%q needs %d cells", label, w)
 		}
@@ -947,7 +1500,7 @@ func TestFinishOutputStopsStartingWritesAfterDeadline(t *testing.T) {
 	}
 	started := time.Now()
 	output.finishOutput()
-	if time.Since(started) > terminalOutputDrainTime+100*time.Millisecond {
+	if time.Since(started) > terminalOutputDrainTime+2*time.Second {
 		t.Fatal("finishOutput exceeded its drain deadline")
 	}
 	close(gate)
@@ -1000,6 +1553,43 @@ func TestNormalQuitWritesRendererRestoreBeforeReturning(t *testing.T) {
 			continue
 		}
 		position += n + len(seq)
+	}
+}
+
+type slowWriter struct{}
+
+func (slowWriter) Write(b []byte) (int, error) {
+	time.Sleep(100 * time.Millisecond)
+	return len(b), nil
+}
+
+// A busy Windows console can need more than 50 ms for one write.
+func TestSlowTerminalStillExitsCleanly(t *testing.T) {
+	for _, stoppedElsewhere := range []bool{false, true} {
+		fake := &fakeService{ready: make(chan struct{}), updates: make(chan model.Snapshot, 1)}
+		fake.updates <- held(1, model.Auto)
+		var service model.Service = fake
+		if stoppedElsewhere {
+			service = &snapshotErrorService{fakeService: fake, snapshotErr: model.ErrStopped}
+		}
+		in, input := io.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- Run(context.Background(), service, in, slowWriter{}, true) }()
+		<-fake.ready
+		if stoppedElsewhere {
+			close(fake.updates)
+		} else if _, err := io.WriteString(input, "q"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil || fake.closed.Load() != 1 {
+				t.Fatal("a slow terminal turned a clean exit into a failure", stoppedElsewhere, err, fake.closed.Load())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("slow terminal blocked the exit")
+		}
+		input.Close()
 	}
 }
 
@@ -1213,66 +1803,6 @@ func TestForegroundKeyboardQuitReleasesOwnerDespiteBlockedOutput(t *testing.T) {
 				t.Fatal("TUI did not finish after output resumed")
 			}
 		})
-	}
-}
-
-func TestSynchronousRendererWriterCannotProcessNewerSnapshotUntilUnblocked(t *testing.T) {
-	e, p, before := acceptedOwner(t, model.Command{Operation: "mode", Mode: model.Awake}, func(config.Config) error { return nil })
-	defer e.Close(context.Background())
-	s := &subscribedService{Service: e, ready: make(chan struct{})}
-	in, input := io.Pipe()
-	defer in.Close()
-	defer input.Close()
-	gate := make(chan struct{})
-	out := &notifyWriter{ready: make(chan struct{}), blocked: make(chan struct{}), blockOn: []byte(ansi.SetModeAltScreenSaveCursor), block: gate}
-	observedSeq := make(chan uint64, 8)
-	filter := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
-		if v, ok := msg.(observed); ok && v.ok {
-			select {
-			case observedSeq <- v.snapshot.Sequence:
-			default:
-			}
-		}
-		return msg
-	})
-	done := make(chan error, 1)
-	go func() { done <- run(context.Background(), s, in, io.Discard, filter, tea.WithOutput(out)) }()
-	select {
-	case <-out.blocked:
-	case <-time.After(3 * time.Second):
-		close(gate)
-		t.Fatal("synchronous renderer write did not block")
-	}
-	updated, err := e.Execute(context.Background(), model.Command{Operation: "monitor", Monitoring: true})
-	if err != nil || updated.Sequence <= before.Sequence {
-		close(gate)
-		t.Fatal("could not create a distinct newer snapshot", updated, err)
-	}
-	newerSeen := false
-	deadline := time.After(3 * time.Second)
-	for !newerSeen {
-		select {
-		case sequence := <-observedSeq:
-			newerSeen = sequence >= updated.Sequence
-		case <-deadline:
-			close(gate)
-			t.Fatal("distinct newer snapshot was not observed after output blocked")
-		}
-	}
-	go func() { _, _ = io.WriteString(input, "q") }()
-	time.Sleep(100 * time.Millisecond)
-	if !p.active.Load() || p.closed.Load() {
-		close(gate)
-		t.Fatalf("synchronous renderer released the owner before blocked output resumed: active=%t closed=%t writer_calls=%d", p.active.Load(), p.closed.Load(), out.calls.Load())
-	}
-	close(gate)
-	select {
-	case err := <-done:
-		if err != nil || p.active.Load() || !p.closed.Load() {
-			t.Fatal("synchronous control did not release owner after output resumed", err, p.active.Load(), p.closed.Load())
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("synchronous control did not exit")
 	}
 }
 

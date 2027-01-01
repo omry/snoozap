@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/omry/snoozap/internal/config"
 	"github.com/omry/snoozap/internal/history"
 	"github.com/omry/snoozap/internal/model"
 )
@@ -20,6 +21,15 @@ const (
 	historyPage
 	pageCount
 )
+
+// draft is the configuration text in the editor. Nothing applies it but Ctrl+S.
+type draft struct {
+	state    string // loading, failed or editing; empty when the editor is closed
+	text     string
+	cursor   int    // byte offset in text
+	revision string // the owner's revision that a save may replace
+	check    bool   // the last save failed; read the owner's revision before another
+}
 
 const durationLabel = "Stay awake for: "
 
@@ -34,6 +44,7 @@ type screen struct {
 	connected, busy, uncertain, quit bool
 	foreground, editing              bool
 	duration, message                string
+	config                           draft
 	history                          []history.Record
 	historyState                     string // loading, failed or loaded; no other reply changes it
 	err                              error
@@ -106,9 +117,17 @@ func (m screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.err == nil && v.value.SchemaVersion == 1 {
 			m.history, m.historyState = v.value.Records, "loaded"
 		}
+	case configReply:
+		m.busy = false
+		m.loaded(v)
+	case saveReply:
+		m.busy = false
+		m.saved(v)
 	case tea.PasteMsg:
 		if m.editing && m.normalSize() {
 			m.addText(v.Content)
+		} else if m.config.state == "editing" && !m.busy && m.normalSize() {
+			m.insert(v.Content)
 		}
 	case tea.KeyPressMsg:
 		key := v.String()
@@ -116,13 +135,16 @@ func (m screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.exit(nil)
 		}
 		if !m.normalSize() {
-			if key == "q" && !m.editing {
+			if key == "q" && !m.editing && m.config.state == "" {
 				return m.exit(nil)
 			}
 			return m, nil
 		}
 		if m.editing {
 			return m.edit(key, v.Key().Text)
+		}
+		if m.config.state != "" {
+			return m.editConfig(key, v.Key().Text)
 		}
 		switch key {
 		case "q":
@@ -140,6 +162,11 @@ func (m screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.page, m.offset = probesPage, 0
 		case "h":
 			return m.loadHistory()
+		case "c":
+			if !m.busy {
+				m.busy, m.message, m.config = true, "", draft{state: "loading"}
+				return m, m.loadConfig
+			}
 		case "tab":
 			if m.page+1 == historyPage {
 				return m.loadHistory()
@@ -189,6 +216,144 @@ func (m *screen) addText(s string) {
 		if unicode.IsPrint(r) && len(m.duration)+utf8.RuneLen(r) <= 64 {
 			m.duration += string(r)
 		}
+	}
+}
+
+// editConfig handles keys in the configuration editor. Letters are text here.
+// The draft is fixed while a request waits, so a reply always describes it.
+func (m screen) editConfig(key, text string) (tea.Model, tea.Cmd) {
+	d := &m.config
+	if key == "esc" && (!m.busy || d.state != "editing") {
+		m.config, m.message = draft{}, ""
+		return m, nil
+	}
+	if key == "ctrl+r" && !m.busy && (d.check || d.state == "failed") {
+		m.busy, m.message = true, "Reading the current configuration"
+		return m, m.loadConfig
+	}
+	if m.busy || d.state != "editing" {
+		return m, nil
+	}
+	start := strings.LastIndexByte(d.text[:d.cursor], '\n') + 1
+	end := len(d.text)
+	if n := strings.IndexByte(d.text[d.cursor:], '\n'); n >= 0 {
+		end = d.cursor + n
+	}
+	_, before := utf8.DecodeLastRuneInString(d.text[:d.cursor])
+	_, after := utf8.DecodeRuneInString(d.text[d.cursor:])
+	switch key {
+	case "ctrl+s":
+		if d.check {
+			m.message = "Ctrl+R first: read the current one"
+			break
+		}
+		cfg, err := config.Parse(strings.NewReader(d.text))
+		if err != nil {
+			m.message = "Not saved: " + safe(err.Error())
+			break
+		}
+		m.busy, m.message = true, "Saving"
+		return m, m.save(cfg, d.revision)
+	case "left":
+		d.cursor -= before
+	case "right":
+		d.cursor += after
+	case "home":
+		d.cursor = start
+	case "end":
+		d.cursor = end
+	case "up":
+		d.moveLines(-1)
+	case "down":
+		d.moveLines(1)
+	case "pgup":
+		d.moveLines(-m.height / 2)
+	case "pgdown":
+		d.moveLines(m.height / 2)
+	case "backspace":
+		d.text = d.text[:d.cursor-before] + d.text[d.cursor:]
+		d.cursor -= before
+	case "delete":
+		d.text = d.text[:d.cursor] + d.text[d.cursor+after:]
+	case "enter":
+		m.insert("\n")
+	default:
+		m.insert(text)
+	}
+	return m, nil
+}
+
+// moveLines keeps the column, counted in characters, where the line has it.
+func (d *draft) moveLines(n int) {
+	start := strings.LastIndexByte(d.text[:d.cursor], '\n') + 1
+	column := utf8.RuneCountInString(d.text[start:d.cursor])
+	for ; n < 0 && start > 0; n++ {
+		start = strings.LastIndexByte(d.text[:start-1], '\n') + 1
+	}
+	for ; n > 0; n-- {
+		next := strings.IndexByte(d.text[start:], '\n')
+		if next < 0 {
+			break
+		}
+		start += next + 1
+	}
+	for d.cursor = start; column > 0 && d.cursor < len(d.text) && d.text[d.cursor] != '\n'; column-- {
+		_, size := utf8.DecodeRuneInString(d.text[d.cursor:])
+		d.cursor += size
+	}
+}
+
+func (m *screen) insert(s string) {
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "  ").Replace(strings.ToValidUTF8(s, ""))
+	s = strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	d := &m.config
+	if len(d.text)+len(s) > config.MaxBytes {
+		m.message = "Configuration is limited to 1 MiB"
+		return
+	}
+	d.text = d.text[:d.cursor] + s + d.text[d.cursor:]
+	d.cursor += len(s)
+}
+
+// loaded opens the editor, or compares the owner with a draft whose save failed.
+func (m *screen) loaded(v configReply) {
+	d := &m.config
+	switch {
+	case d.state == "editing" && v.err != nil:
+		m.message = "Configuration unavailable; Ctrl+R"
+	case d.state == "editing":
+		d.revision, d.check = v.snapshot.ConfigurationRevision, false
+		m.accept(v.snapshot)
+		m.uncertain = false
+		m.message = "Not saved; Ctrl+S replaces current"
+		// With a configuration error, the active configuration is not the stored one.
+		if cfg, err := config.Parse(strings.NewReader(d.text)); err == nil && v.snapshot.ConfigurationError == "" {
+			if same, err := config.Export(cfg); err == nil && string(same) == v.text {
+				m.config, m.message = draft{}, "Configuration saved"
+			}
+		}
+	case d.state != "" && v.err != nil:
+		d.state, m.message = "failed", ""
+	case d.state != "":
+		m.config, m.message = draft{state: "editing", text: v.text, revision: v.snapshot.ConfigurationRevision}, ""
+	}
+}
+
+func (m *screen) saved(v saveReply) {
+	switch {
+	case v.err == nil && v.snapshot.SchemaVersion == 1:
+		m.accept(v.snapshot)
+		m.uncertain = false
+		m.config, m.message = draft{}, "Configuration saved"
+	case errors.Is(v.err, model.ErrConfigurationChanged):
+		m.config.check, m.message = true, "Not saved: it changed; Ctrl+R"
+	default:
+		m.config.check, m.uncertain, m.message = true, true, "Save unconfirmed; Ctrl+R checks"
 	}
 }
 
