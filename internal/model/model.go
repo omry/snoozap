@@ -232,6 +232,50 @@ type T3Result struct {
 type T3Setup interface {
 	SetupT3(context.Context, T3Request) (T3Result, error)
 }
+
+// WakeRequest manages the machine-local wake settings and remembered computers.
+type WakeRequest struct {
+	Action string `json:"action"`
+	ID     string `json:"id,omitempty"`
+}
+
+func (r WakeRequest) Valid() bool {
+	switch r.Action {
+	case "list", "network-on", "network-off", "allow-on", "allow-off":
+		return r.ID == ""
+	case "keep", "forget":
+		return len(r.ID) == 26 && !strings.ContainsFunc(r.ID, func(c rune) bool { return (c < 'A' || c > 'Z') && (c < '2' || c > '7') })
+	}
+	return false
+}
+
+// WakeComputer has the state "answers" only when the computer answered this
+// request. "not-seen" does not mean asleep. "unavailable" means that wake is not
+// in use on the network of this computer.
+type WakeComputer struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Address      string    `json:"address"`
+	OtherAddress string    `json:"other_address,omitempty"`
+	State        string    `json:"state"`
+	LastSeen     time.Time `json:"last_seen"`
+	Kept         bool      `json:"kept"`
+}
+type WakeStatus struct {
+	Network   string         `json:"network"`
+	Reason    string         `json:"reason,omitempty"`  // why wake is unavailable
+	Failure   string         `json:"failure,omitempty"` // why this request was refused
+	Enabled   bool           `json:"enabled"`
+	Allowed   bool           `json:"allowed"`
+	Announced bool           `json:"announced"`
+	Full      bool           `json:"full"`
+	Computers []WakeComputer `json:"computers"`
+}
+
+// WakeControl is an optional capability of the owner.
+type WakeControl interface {
+	Wake(context.Context, WakeRequest) (WakeStatus, error)
+}
 type Probe interface {
 	Check(context.Context) Observation
 }

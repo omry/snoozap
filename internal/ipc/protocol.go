@@ -257,6 +257,16 @@ func execute(ctx context.Context, s model.Service, r request) (any, *wireError) 
 			return nil, &wireError{"unavailable", "Application setup unavailable"}
 		}
 		v, err = setup.SetupApplication(ctx, a)
+	case "wake":
+		var a model.WakeRequest
+		if decode(r.Args, &a) != nil || !a.Valid() {
+			return nil, invalid
+		}
+		control, ok := s.(model.WakeControl)
+		if !ok {
+			return nil, &wireError{"unavailable", "Wake unavailable"}
+		}
+		v, err = control.Wake(ctx, a)
 	case "status", "history", "history-clear", "config-export", "stop":
 		if !none {
 			return nil, invalid
@@ -369,7 +379,7 @@ func ServeConn(ctx context.Context, conn Conn, s model.Service, ownerID string) 
 				reply = result(r.ID, ownerIdentity{ownerID}, nil)
 			}
 		} else {
-			mutation := r.Operation == "mode" || r.Operation == "monitor" || r.Operation == "config" || r.Operation == "history-clear" || r.Operation == "stop" || r.Operation == "t3-setup"
+			mutation := r.Operation == "mode" || r.Operation == "monitor" || r.Operation == "config" || r.Operation == "history-clear" || r.Operation == "stop" || r.Operation == "t3-setup" || r.Operation == "wake"
 			digest := sha256.Sum256(data)
 			if prior, exists := cache[r.ID]; exists {
 				if prior.digest != digest {
@@ -729,6 +739,14 @@ func (c *Client) SetupT3(ctx context.Context, request model.T3Request) (model.T3
 		return value, model.ErrInvalidInput
 	}
 	err := c.call(ctx, "t3-setup", request, &value)
+	return value, err
+}
+func (c *Client) Wake(ctx context.Context, request model.WakeRequest) (model.WakeStatus, error) {
+	var value model.WakeStatus
+	if !request.Valid() {
+		return value, model.ErrInvalidInput
+	}
+	err := c.call(ctx, "wake", request, &value)
 	return value, err
 }
 func (c *Client) ExportConfig(ctx context.Context) ([]byte, error) {
