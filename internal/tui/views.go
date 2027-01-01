@@ -74,35 +74,71 @@ func (m screen) View() tea.View {
 		request = "Last observed: " + request
 	}
 	extra := []string{reason, request, fmt.Sprintf("Activity: %s | Monitoring: %t | Battery: %s", safe(string(s.Activity)), s.Monitoring, safe(s.Battery.Source))}
-	if m.message != "" && !m.uncertain {
+	if m.message != "" && !m.uncertain && !m.editing {
 		extra = append(extra, m.message)
 	}
-	extra = append(extra, "Status / limitations")
 	var rows []string
-	for _, l := range s.Limitations {
-		rows = append(rows, safe(l))
+	switch m.page {
+	case probesPage:
+		extra = append(extra, "Probes")
+		for _, p := range s.Probes {
+			rows = append(rows, strings.TrimSpace(fmt.Sprintf("%s: %s %s", safe(p.ID), safe(string(p.State)), safe(p.ErrorCode))))
+		}
+	case historyPage:
+		extra = append(extra, "History, newest first")
+		switch {
+		case m.historyState == "loading":
+			rows = []string{"History loading"}
+		case m.historyState == "failed":
+			rows = []string{"History unavailable; h retry"}
+		case len(m.history) == 0:
+			rows = []string{"History empty"}
+		}
+		for n := len(m.history) - 1; n >= 0; n-- {
+			r := m.history[n]
+			detail := fmt.Sprintf("  %d ms", r.DurationMS)
+			if r.StatusCode != 0 {
+				detail += fmt.Sprintf(" | HTTP %d", r.StatusCode)
+			}
+			rows = append(rows, strings.TrimSpace(fmt.Sprintf("%s %s %s %s", r.Time.Local().Format("15:04:05"), safe(r.Operation), safe(r.Result), safe(r.ProbeID))), detail)
+		}
+	default:
+		extra = append(extra, "Status / limitations")
+		for _, l := range s.Limitations {
+			rows = append(rows, safe(l))
+		}
 	}
 	exit := "q detach"
 	if m.foreground {
 		exit = "q stop/release"
 	}
 	if m.uncertain {
-		lines = append(lines, "State not confirmed; r refresh")
+		lines = append(lines, "Mode changes locked; r refresh")
 	}
-	footer := exit + " | r refresh"
-	if full := footer + " | up/down"; ansi.StringWidth(full) <= m.width {
-		footer = full
+	pages := "p/h/Tab view | r refresh"
+	if full := pages + " | up/down"; ansi.StringWidth(full) <= m.width {
+		pages = full
 	}
-	extra = extra[:min(len(extra), max(0, m.height-len(lines)-2))]
+	footer := []string{"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit, pages}
+	if m.editing {
+		footer = []string{durationLabel + safe(m.duration), "Enter confirms | Esc cancels"}
+		if m.message != "" {
+			footer = append([]string{m.message}, footer...)
+		}
+	}
+	extra = extra[:min(len(extra), max(0, m.height-len(lines)-len(footer)-1))]
 	lines = append(lines, extra...)
-	capacity := max(0, m.height-len(lines)-1)
+	capacity := max(0, m.height-len(lines)-len(footer))
 	start := min(m.offset, len(rows))
 	lines = append(lines, rows[start:min(len(rows), start+capacity)]...)
-	lines = append(lines, footer)
+	lines = append(lines, footer...)
 	// Clip by terminal cell width, not bytes; wide/combining characters cannot
 	// push output outside the viewport. Very small terminals show a resize hint.
 	if !m.normalSize() {
 		lines = []string{"Resize to at least 32x10", exit + " | Ctrl+C exits"}
+		if m.editing {
+			lines = []string{"Resize to continue timer entry", "Draft kept | Ctrl+C exits"}
+		}
 	}
 	for n := range lines {
 		lines[n] = ansi.Truncate(lines[n], max(1, m.width), "")
