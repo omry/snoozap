@@ -243,7 +243,7 @@ func (r WakeRequest) Valid() bool {
 	switch r.Action {
 	case "list", "network-on", "network-off", "allow-on", "allow-off":
 		return r.ID == ""
-	case "keep", "forget":
+	case "keep", "forget", "send":
 		return len(r.ID) == 26 && !strings.ContainsFunc(r.ID, func(c rune) bool { return (c < 'A' || c > 'Z') && (c < '2' || c > '7') })
 	}
 	return false
@@ -260,6 +260,23 @@ type WakeComputer struct {
 	State        string    `json:"state"`
 	LastSeen     time.Time `json:"last_seen"`
 	Kept         bool      `json:"kept"`
+	// Wake is the last explicit wake. It is an observation, not proof of its cause.
+	Wake *WakeResult `json:"wake,omitempty"`
+}
+
+// The results of a wake. Every other result than WakeSent is final.
+const (
+	WakeSent         = "packet_sent"
+	WakeAlready      = "already_reachable"
+	WakeReachable    = "target_reachable"
+	WakeUnconfirmed  = "unconfirmed"
+	WakeSendFailed   = "send_failed"
+	WakeWrongNetwork = "wrong_network"
+)
+
+type WakeResult struct {
+	Result      string    `json:"result"`
+	RequestedAt time.Time `json:"requested_at"`
 }
 type WakeStatus struct {
 	Network   string         `json:"network"`
@@ -308,6 +325,8 @@ type Command struct {
 	Monitoring            bool
 	Configuration         *config.Config
 	ConfigurationRevision *string
+	// Only the owner itself records a finished wake.
+	WakeID, WakeResult string
 }
 type Hold struct {
 	Requested  bool     `json:"requested"`

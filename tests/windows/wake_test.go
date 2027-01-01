@@ -6,13 +6,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -156,29 +156,12 @@ func TestNativeWakeFunctionsNeedNoRuleOrSocket(t *testing.T) {
 	if others == 0 {
 		t.Fatal("no second adapter to compare with")
 	}
-	// Send as 10.2 will: one datagram to port 9 from the address of the adapter.
-	i, _ := net.InterfaceByIndex(int(n.Interface))
-	addresses, _ := i.Addrs()
-	sent := false
-	for _, a := range addresses {
-		if ip, ok := a.(*net.IPNet); ok && ip.IP.To4() != nil {
-			broadcast := slices.Clone(ip.IP.To4())
-			for b := range broadcast {
-				broadcast[b] |= ^ip.Mask[len(ip.Mask)-4+b]
-			}
-			c, err := net.DialUDP("udp4", &net.UDPAddr{IP: ip.IP}, &net.UDPAddr{IP: broadcast, Port: 9})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = c.Write(make([]byte, 102)); err != nil {
-				t.Fatal(err)
-			}
-			c.Close()
-			sent = true
-		}
+	// A wake sends with the address of the chosen adapter and opens no listener.
+	if err := wake.Send(n, wakeFixtureAddress); err != nil {
+		t.Fatal(err)
 	}
-	if !sent {
-		t.Fatal("no address to send from")
+	if wake.Send(wake.Network{Interface: 1, Address: n.Address}, wakeFixtureAddress) == nil {
+		t.Fatal("sent through an adapter that does not belong to the network")
 	}
 	path, _ := os.Executable()
 	if got := powershell(t, fmt.Sprintf(`$o=%d,%d; @(Get-NetUDPEndpoint|Where-Object OwningProcess -in $o).Count; @(Get-NetTCPConnection -State Listen|Where-Object OwningProcess -in $o).Count; @(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction SilentlyContinue|Where-Object Program -eq '%s').Count`, pid, os.Getpid(), path)); strings.Join(strings.Fields(got), " ") != "0 0 0" {
@@ -269,6 +252,20 @@ func TestNativeWakeOwnerLifetimeAndPrivateState(t *testing.T) {
 	if c := s.Computers[0]; c.ID != wakeFixtureID || c.Name != peer || c.Address != wakeFixtureAddress || c.State != "answers" || wakeAnswer(n, host, 2*time.Second) != nil {
 		t.Fatal(s)
 	}
+	ask("send", wakeFixtureID)
+	woken := until("list", func(s model.WakeStatus) bool { return s.Computers[0].Wake.Result != model.WakeSent })
+	if woken.Computers[0].Wake.Result != model.WakeAlready || woken.Computers[0].Kept {
+		t.Fatal(woken.Computers[0], woken.Computers[0].Wake)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		h, err := client.History(context.Background())
+		if err != nil || time.Now().After(end) {
+			t.Fatal("the wake is not in the History", h, err)
+		}
+		if n := len(h.Records); n > 0 && h.Records[n-1].Operation == "wake" && h.Records[n-1].ProbeID == wakeFixtureID && h.Records[n-1].Result == model.WakeAlready {
+			break
+		}
+	}
 	ask("keep", wakeFixtureID)
 	if s := ask("allow-on", ""); !s.Announced || wakeAnswer(n, host, 3*time.Second) == nil {
 		t.Fatal(s)
@@ -280,9 +277,15 @@ func TestNativeWakeOwnerLifetimeAndPrivateState(t *testing.T) {
 	if got := powershell(t, fmt.Sprintf(`@((Get-Acl '%s').Access|Where-Object {$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')}).Count`, file)); got != "0" {
 		t.Fatal("other accounts have access:", got)
 	}
-	// A stop command ends the announcement before the process ends.
+	// A stop command ends wake and the announcement before the process ends, so a
+	// console that waits for a wake ends too.
 	if _, err := client.Execute(context.Background(), model.Command{Operation: "stop"}); err != nil {
 		t.Fatal(err)
+	}
+	for _, r := range []model.WakeRequest{{Action: "list"}, {Action: "send", ID: wakeFixtureID}} {
+		if s, err := service.(model.WakeControl).Wake(context.Background(), r); !errors.Is(err, model.ErrStopped) {
+			t.Fatal("wake works after stop", s, err)
+		}
 	}
 	for end := time.Now().Add(5 * time.Second); wakeAnswer(n, host, time.Second) != nil; {
 		if time.Now().After(end) {
