@@ -16,7 +16,7 @@ prevented and let the user control that behavior.
 Design the whole agreed project. Deliver Windows first, then macOS, then Linux.
 Complete and verify each platform through its user-facing workflows before
 moving to the next platform. macOS includes continued work with the lid closed.
-Remote wake is an optional capability with external prerequisites.
+Waking another SnooZap computer is an optional capability with external prerequisites.
 
 The repository is public at https://github.com/omry/snoozap. Go is a candidate
 implementation language; it is not yet an accepted architecture decision.
@@ -86,36 +86,40 @@ includes Mac closed-lid operation where technically supported. The exact default
 battery policy, thresholds, closed-lid support conditions and any privileged
 installation requirements remain architecture and engineering work.
 
-## Optional remote wake
+## Optional wake of other SnooZap computers
 
-Provide an optional wake-hosting role. An enabled, awake SnooZap instance hosts
-a small web interface, reachable remotely through authorized Tailscale access.
-The interface lists SnooZap peers discovered on its LAN and provides an explicit
-Wake action. Remember previously discovered targets and their network-adapter
-addresses so that sleeping peers remain available as wake targets.
+Let a running SnooZap instance wake another computer that runs SnooZap and
+sleeps on the same local network. The feature is off by default.
 
-SnooZap instances on the same LAN discover one another and may request wake
-without a separate pairing ceremony. That local trust grants wake access only.
-It does not grant remote access to diagnostics, probe configuration, credentials
-or settings. Authorize remote requests separately through existing Tailscale
-access rules. Conventional hardware Wake-on-LAN is not sender-authenticated;
-SnooZap permission checks cannot prevent direct wake packets from other LAN peers.
+Instances on the same local network find one another without a separate pairing
+ceremony. Remember found computers and their network-adapter addresses, so that
+sleeping computers stay available as wake targets.
 
-At least one suitable LAN instance must stay awake and reachable. Targets need
-supported, enabled Wake-on-LAN. Send the hardware wake packet from the awake
-instance; a sleeping target's SnooZap process does not receive the web request.
-Distinguish a packet being sent from the target becoming reachable, and report
-timeouts and failures truthfully.
+The running instance sends the hardware wake packet itself after an explicit
+local user action. SnooZap accepts no wake request from the network: it has no
+wake page and no network server for other devices. An instance on a computer that
+is always on can serve only to wake others. That role needs no sleep-prevention
+hold.
 
-The remote page provides wake controls only. The broader diagnostic and
-configuration UI remains local. Automatic waking from an ordinary T3 or other
-remote-control connection attempt is outside the current scope. Existing
-external Wake-on-LAN tools remain possible alternatives, not required second
-implementations within SnooZap.
+Each computer's user decides whether that computer may be woken and on which
+networks SnooZap announces it. There are no permissions for who may wake whom.
+Conventional hardware Wake-on-LAN is not sender-authenticated, so SnooZap cannot
+prevent direct wake packets from other devices on the local network. Finding a
+computer grants no access to its diagnostics, configuration, credentials or
+settings.
 
-Supported helper platforms, discovery protocol, remembered-target lifecycle,
-hardware wake states and post-wake checks remain engineering work. Mac
-closed-lid wake must be verified separately from idle-sleep prevention.
+Targets need supported, enabled Wake-on-LAN. Distinguish a packet being sent from
+the target becoming reachable, and report timeouts and failures truthfully.
+
+Waking a computer from outside the local network is not a SnooZap feature. The
+user documentation describes ways that use other tools, such as an always-on
+router, or a remote session to a computer that runs SnooZap. Automatic waking
+from an ordinary T3 or other remote-control connection attempt is outside the
+current scope.
+
+The discovery mechanism, remembered-target lifecycle, hardware wake states and
+post-wake checks remain engineering work. Mac closed-lid wake must be verified
+separately from idle-sleep prevention.
 
 ## Normal operation and boundaries
 
@@ -127,10 +131,10 @@ its request and the OS applies its normal sleep policy. Releasing a hold does
 not mean issuing an immediate Sleep command.
 
 Keep local probe execution, local user controls and OS sleep control separate
-from the optional wake-facing interface. Discovery and wake authorization must
-not turn the application into a remote probe runner or expose probe credentials.
-Remote wake applies to discovered SnooZap targets under declared LAN conditions;
-it does not create a general remote-management system.
+from the optional wake feature. Discovery must not turn the application into a
+remote probe runner or expose probe credentials. Waking applies to found SnooZap
+computers under declared local-network conditions; it does not create a general
+remote-management system.
 
 SnooZap must report the effective result, including observation errors, user
 controls, battery limits and OS request failures. Do not claim a machine is
@@ -153,10 +157,10 @@ credentials. Normal sleep prevention must not unlock the machine.
 6. Windows behavior is verified end to end before subsequent platform delivery.
 7. On supported Macs, work continues with the lid closed under the declared
    operating conditions; unsupported conditions are identified.
-8. With a configured reachable helper and supported target, an authorized remote
-   wake request wakes the target and reports success or failure truthfully.
-   Previously discovered sleeping targets remain visible, and local discovery
-   grants no diagnostic, configuration or credential access.
+8. A running instance wakes a supported sleeping target on the same local network
+   and reports success or failure truthfully. Previously found sleeping targets
+   remain visible, SnooZap opens no network server for this, and discovery grants
+   no diagnostic, configuration or credential access.
 
 ## Remaining owner decisions and engineering work
 
@@ -168,8 +172,8 @@ for its own approval, including settings, limits, startup and failure cases.
 Engineering work includes external T3 authentication, host-to-WSL access,
 precise status semantics, logical evaluation with unknown observations,
 OS-specific sleep prevention and recovery, UI/TUI integration, packaging,
-startup, credential protection, diagnostic redaction, optional wake-host discovery
-and authorization, and verification of closed-lid and Wake-on-LAN behavior.
+startup, credential protection, diagnostic redaction, optional discovery of other
+SnooZap computers, and verification of closed-lid and Wake-on-LAN behavior.
 These are finite investigations for architecture and detailed planning; a
 question being answered does not establish requirements approval or
 implementation readiness. [Interview and research evidence](supporting/requirements/interview-evidence.md)

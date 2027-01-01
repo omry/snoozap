@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "0050c37ec59a705eca05e7143a98971f530fb96c092d29f3238bc72323166e9d"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "9759014a6fa40c0ef0812c7ef7a23195d88dcf9ef7bd34c78a358637dfc886bc"}
 ---
 # SnooZap implementation plan
 
@@ -20,7 +20,8 @@ review stamps; see [rename provenance](supporting/rename-notes.md) and the
 [WSL evidence and owner decision](supporting/implementation-plan/wsl-lifecycle-evidence.md).
 [Selected UX notes](supporting/high-level-design/ux-design.md) elaborate
 the interaction design. The [simulation](supporting/high-level-design/ux-prototype.html)
-is context, not production code or native verification.
+is context, not production code or native verification. Their wake page, wake-host and
+Tailscale parts are superseded by the wake design in the architecture.
 
 The single canonical ordered delivery inventory is [slices.json](slices.json).
 It owns slice titles, complete descriptions, dependencies, paths, acceptance and
@@ -49,7 +50,7 @@ The full public OS/hardware support matrix is populated from actual acceptance,
 not from successful cross-compilation. Mac versions/hardware and Linux desktops
 are selected and tested in their phases before support claims.
 
-Windows completes every agreed Windows journey, including optional wake roles,
+Windows completes every agreed Windows journey, including optional wake,
 before Mac investigation begins. Mac completion includes required closed-lid
 work under declared conditions before Linux implementation begins. A temporarily
 unavailable test machine does not justify marking a platform delivered. Do not
@@ -70,7 +71,7 @@ nor the TUI owns an independent copy of observations or holds.
 | `internal/ipc`, `internal/cli` | User-restricted attach/control protocol and approved CLI shapes |
 | `internal/desktop`, `frontend` | Wails tray/window and bundled UI; calls the local service |
 | `internal/tui` | Bubble Tea views/input; same service or attached IPC client |
-| `internal/wake`, `web/wake` | Separate optional discovery/WOL and wake-only listeners/page |
+| `internal/wake` | Optional finding, remembering and waking of other SnooZap computers; no listening socket |
 | `internal/app` | Shared Windows runtime composition extracted from the existing console entry point; uses engine, probes, platform and IPC, with no desktop imports |
 | `cmd/snoozap`, `cmd/snoozap-tray`, `build`, `docs` | Native entry points, reproducible packaging and shipped instructions |
 
@@ -105,7 +106,7 @@ state without sleeping or invoking a real OS power request.
 ## Serialized state and observation lifetime
 
 The engine goroutine owns config generation, monitoring epoch, observations,
-rule hold memory, manual mode/deadline, battery guard, host hold intent and the
+rule hold memory, manual mode/deadline, battery guard and the
 last native request result. Adapter workers return immutable results tagged with
 probe ID, config generation and epoch. Discard obsolete results after edits,
 disable/re-enable or shutdown. Snapshot sequence numbers increase monotonically
@@ -158,7 +159,7 @@ Reconcile in this order on every relevant event:
 
 1. Expire a manual deadline and return to Auto if due.
 2. Evaluate current observations/rules and update per-rule hold memory.
-3. Determine causes: manual awake, or in Auto any rule hold/wake-host hold.
+3. Determine causes: manual awake, or in Auto any rule hold.
 4. Apply Allow sleep and the battery guard to every cause.
 5. Call the native backend only when required state changes, or after a known
    resource-loss/resume event requiring reacquisition.
@@ -195,7 +196,7 @@ ports use user config/data paths, private directories and regular files with
 0600 mode. Reject symlink/reparse redirection for protected state and credential
 bindings. Separate config, machine-local environment bindings and remembered
 wake targets. The runtime is their sole writer. Manual modes, observations,
-history and request records are not persisted. No database is required.
+history and wake results are not persisted. No database is required.
 
 Validate the entire candidate, write a same-directory temporary file with private
 permissions, flush it and atomically replace the destination using the native
@@ -391,7 +392,7 @@ triggers the battery guard where the machine is battery-capable.
 ## Desktop and text behavior
 
 Implement the selected UX with native tray quick commands, a compact default
-Status view and Rules/History/Settings. Shared view-model derivation owns wording
+Status view and Rules/History/Computers/Settings. Shared view-model derivation owns wording
 for activity, desired hold, API acceptance, manual countdown and suppression
 reasons. Preserve focus, input drafts and expanded details while new snapshots
 arrive. No per-second whole-window replacement. Follow system theme, scaling,
@@ -458,91 +459,50 @@ intent.
 The desktop app attached to an existing owner still uses a client without this
 owner check. The owner decided that this is separate work after 9.1 and that it
 must be complete before the Windows release. Slices 9.1.1–9.1.3 do not resolve it.
-This is a release gate: do not accept slice 12 or call Windows delivered until a
-reviewed slice has added this check to the desktop app. That slice does not exist
-yet; add it through a reviewed replan before slice 12 starts.
+This is a release gate: do not accept slice 12.1 or call Windows delivered until a
+reviewed slice has added this check to the desktop app. Slice 20 adds it, and slice
+12.1 depends on slice 20.
 
-## Wake networking and target lifecycle
+## Waking other SnooZap computers
 
-Choose one current physical LAN adapter through the approved settings field.
-Use native stable adapter identity plus a network association derived from native
-network profile/link information and current subnet/gateway evidence. Exclude
-loopback, Tailscale/VPN, WSL virtual and tunnel adapters. Changes/ambiguous identity
-make old targets unavailable until rediscovered on the selected current network;
-do not infer same LAN merely from a common private prefix. Native selection and
-identity behavior is a per-platform acceptance prerequisite.
+On 2027-01-01 the owner decided that a running SnooZap wakes other SnooZap computers
+itself and accepts no wake request from the network. Slice 11 (the remote wake page)
+and the LAN listener of slice 10 are removed. Slice 10 is replaced by 10.1 and 10.2.
+A security review of the concept preceded this decision. Its accepted results are in
+the rules below.
 
-Use DNS-SD `_snoozap._tcp.local.` version-1 advertisements on that interface.
-Advertise only bounded display name, persistent random installation ID, protocol
-version, selected physical MAC and wake-only LAN service port. Persist the local
-installation ID in private data. Validate peer fields and receiving interface,
-reject oversized/duplicate/conflicting metadata and display names as text. Do
-not execute or follow URLs from advertisements. mDNS is an unpaired, unauthenticated
-same-link discovery mechanism; reappearance is observational identity, not
-cryptographic authentication.
+Slice 10.1 finds and remembers computers. Slice 10.2 wakes them and shows the
+outcome. Both use the HLD rules without additions:
 
-Remember at most 256 targets and never silently evict sleeping entries. Store
-network association, selected adapter/MAC, last-seen and protocol version. A live
-TTL-expired peer becomes not_seen, not definitely asleep. Wrong-network targets
-remain visible but unavailable. Forget is an explicit local user operation.
-Use the connected-network address and interface index to reject off-link LAN
-clients; ignore forwarded identity headers there. Bind the LAN listener only to
-the selected interface and document any user-approved firewall rule prerequisite.
-Do not auto widen the firewall or expose local IPC/config/diagnostics.
+- The runtime owner is the only component that announces, finds, remembers and
+  wakes. CLI, desktop and TUI use local IPC.
+- Machine-local wake state is one private file beside the other protected state. It
+  holds the installation ID, the announce setting, the enabled networks and the
+  remembered computers. It is not part of the portable configuration or its export.
+- Identify a network by the network identity that Windows supplies for the connected
+  profile, together with the adapter. Exclude loopback, VPN, tunnel, WSL and other
+  virtual adapters. If several eligible adapters are connected, use the wired one. If
+  more than one remains, or the identity is missing, wake is unavailable with a visible
+  reason. A common private address range is not evidence of the same network.
+- Stop announcing and finding at once when the network changes, is disabled, or the
+  runtime stops. Nothing is announced on a network that is not enabled.
+- Use the Windows DNS-SD functions. Prove first, on a standard-user Windows account
+  with the default firewall, that they announce, find and send without a firewall prompt or
+  rule, can be limited to one adapter, tell a fresh answer from a cached record, and
+  announce again after resume. If any part fails, stop and return to the owner. Do not add an mDNS library.
+- Validate each received record before it is used: required keys, lengths, ID and
+  address formats, and the receiving interface. Limit the rate of changes that reach
+  the runtime. Received data is never logged in full.
+- A remembered computer that stops announcing is shown as not seen, not as asleep.
+- Only the owner process creates a packet, only for a remembered computer on the
+  current enabled network. There is no automatic retry.
 
-The LAN listener also enforces the approved browser CSRF boundary. Its existing
-targets GET returns a random, short-lived `X-SnooZap-CSRF` response header, with
-`Cache-Control: no-store` and no cross-origin read permission. A LAN wake POST
-must echo that token; bind it to the requesting source and selected interface,
-expire it after fifteen minutes and bound the token/session table to 256 entries.
-If Origin is present, require an exact match with the selected listener's origin;
-validate Host against the bound address/port to reject DNS-rebinding aliases.
-Missing/expired tokens and cross-site requests fail before sending a packet.
-Native LAN clients can GET a token without pairing or an account, then POST it;
-this is browser request integrity, not a new peer authentication mechanism.
-Test hostile simple POSTs, cross-origin reads, forged Host, expired tokens and
-ordinary unpaired native clients. Keep these tokens out of logs and diagnostics.
+Later platforms reuse `internal/wake` and add only their native network identity,
+DNS-SD adapter and acceptance.
 
-WOL sends three bounded standard magic packets (six FF bytes plus sixteen MAC
-repetitions) to the selected subnet broadcast on UDP port 9; no VPN/unrelated
-interface broadcast. A send error is send_failed. An explicit request already
-reachable returns already_reachable without another send. Otherwise record
-packet_sent and wait at most sixty seconds for a matching installation on the
-same selected LAN to reappear; then target_reachable or unconfirmed. No claim
-about unlocked login or T3 readiness. Real firmware/NIC/sleep support must pass
-before a target combination is documented as supported.
-
-The separate loopback remote backend exposes only the three HLD HTTP operations
-and bundled wake page. It trusts Serve user identity only on that dedicated route;
-LAN traffic never enters it. Local same-user processes remain within the trusted
-local-user boundary and can already control SnooZap through IPC. Remote responses
-include no MAC, local probes, configuration or history. Preserve schema-version-1
-field semantics and bounded error codes exactly as the HLD.
-
-GET of the page establishes an opaque in-memory session and anti-CSRF token;
-POST requires same Origin and token. Configure exact expected HTTPS origin from
-the inspected Serve URL/port; ignore arbitrary forwarded Host. Use secure HttpOnly
-SameSite cookies on the browser-facing origin, escape text and set restrictive
-CSP. Deny absent Serve user identity, cross-origin, unsafe verbs/body, and unknown
-target/request IDs. Bound requests to 16 KiB headers, 1 KiB empty/JSON body check,
-256 outstanding session records and 500 wake requests, expiring old requests
-at fifteen minutes. Rate-limit by authenticated user or LAN source and target
-(one target action per five seconds, sixty client actions per minute).
-
-Inspect `tailscale serve status --json` read-only and validate the selected HTTPS
-port has no conflicting mapping. Display a user-run command equivalent to
-`tailscale serve --bg --https=8443 http://127.0.0.1:<backend-port>` and exact URL/access
-guidance. Never execute setup/reset or enable Funnel. Bind backend port and retain
-it in machine-local setup; if another process occupies it, remote hosting reports
-unavailable until explicit re-setup, rather than stealing the port/mapping. Keep
-existing unrelated services intact. Deny clients without user identity, including
-tagged-device flows; policy-authorized shared users can wake targets as disclosed.
-
-An uncertain POST is not retried automatically. A retained request disappearing
-after restart/expiry returns 404 unavailable, never a claim that nothing was sent.
-Host role adds its existing controller cause, still overridden by Allow sleep and
-battery. Target advertisement alone does not hold the machine awake. Warn when
-host availability is suppressed; a sleeping host cannot receive a request.
+The guide for waking from outside the local network is `docs/wake-setup.md` in slice
+12.1. It names an always-on router and a remote session as examples. It makes no claim
+about a product that was not tested.
 
 ## Platform-specific remaining work
 
@@ -574,7 +534,7 @@ work after full Mac completion, not an implicitly authorized media-PC helper.
 ## Validation, coverage and completion
 
 Use Go unit/property tests for rule/controller/config boundaries, bounded local
-protocol fixtures for adapters/IPC/wake handlers, and frontend interaction tests
+protocol fixtures for adapters/IPC/wake records, and frontend interaction tests
 for UI state/focus. Use a fake clock for policy/timer tests. Run `go test ./...`,
 `go vet ./...`, native supported race checks and frontend type/interaction checks
 against each affected build. Build headless and desktop separately. Native test
@@ -621,21 +581,21 @@ instructions count as production lines under the existing estimate convention.
 
 | Parent obligation | Owning slices and integrated acceptance |
 | --- | --- |
-| Requirements 1–2: activity requests/releases sleep prevention | 1–4 own state/controller/native request; 12 proves actual Windows idle/lock/display behavior; 16 and 18 prove ports |
-| Requirement 3: generic/T3/HTTP/power plus logical combinations | 2 owns logic; 3/5/6 own adapters; 12 verifies Windows/WSL with actual T3 work |
-| Requirement 4: per-probe errors and defensive default | 1/2/5/6 own policies/observations; 8/9 explain them; 12 verifies outage/recovery and mixed expressions |
-| Requirement 5: native UI/TUI/status/history/simple controls | 4/7/8/9; 12 verifies manual zero-setup/timed mode, monitoring distinctions, diagnostics and access |
-| Requirement 6: complete Windows before Mac/Linux | 12 is a hard dependency for 13; 16 is a hard dependency for 17 |
-| Requirement 7: Mac closed-lid on AC/battery | 13 owner-deferred hardware/mechanism decision; 15 conditional implementation; 16 physical acceptance; no idle-only substitution |
-| Requirement 8: authorized wake, remembered targets and trust separation | 10/11 own shared network/page/auth; 12/16/18 verify actual target wake and no management bypass |
-| Prose: battery limits, startup/reset, display/locking | 2/3 own common/Windows behavior; 14/15/17 own native additions; complete platform slices verify actual outcomes |
-| Prose: portability, safe credentials/config, diagnostics, startup | 1/3/4/8 own shared/Windows behavior; 12/14/16/17/18 port/package/verify |
-| Selected UX and unconditional timed controls | 2 owns semantics; 7/8/9 implement selected native/text flows; 12 verifies keyboard, scaling, state and release |
+| Requirements 1–2: activity requests/releases sleep prevention | 1–4 own state/controller/native request; 12.1 proves actual Windows idle/lock/display behavior; 16.1 and 18.1 prove ports |
+| Requirement 3: generic/T3/HTTP/power plus logical combinations | 2 owns logic; 3/5/6 own adapters; 12.1 verifies Windows/WSL with actual T3 work |
+| Requirement 4: per-probe errors and defensive default | 1/2/5/6 own policies/observations; 8/9 explain them; 12.1 verifies outage/recovery and mixed expressions |
+| Requirement 5: native UI/TUI/status/history/simple controls | 4/7/8/9; 12.1 verifies manual zero-setup/timed mode, monitoring distinctions, diagnostics and access |
+| Requirement 6: complete Windows before Mac/Linux | 12.1 is a hard dependency for 13; 16.1 is a hard dependency for 17.1 |
+| Requirement 7: Mac closed-lid on AC/battery | 13 owner-deferred hardware/mechanism decision; 15 conditional implementation; 16.1 physical acceptance; no idle-only substitution |
+| Requirement 8: wake of remembered SnooZap computers, truthful results and no network server | 10.1/10.2 own finding, memory, wake and its controls; 12.1/16.1/18.1 verify actual target wake and the absence of a listening socket |
+| Prose: battery limits, startup/reset, display/locking | 2/3 own common/Windows behavior; 14.1/15/17.1 own native additions; complete platform slices verify actual outcomes |
+| Prose: portability, safe credentials/config, diagnostics, startup | 1/3/4/8 own shared/Windows behavior; 12.1/14.1/16.1/17.1/18.1 port/package/verify |
+| Selected UX and unconditional timed controls | 2 owns semantics; 7/8/9 implement selected native/text flows; 12.1 verifies keyboard, scaling, state and release |
 
 Five integrated acceptance journeys follow the HLD: unattended local native/WSL
 T3 work to settled idle; unreadable active source with retain/release/recovery;
 manual/timed/monitoring/battery/OS failure; real Mac closed-lid work and recovery;
-and travel remote wake with remembered sleeping targets and authorized access.
+and waking a remembered sleeping computer from another running SnooZap computer.
 Each platform record identifies OS/hardware/power state/dependency versions,
 steps, expected/observed results and limitations. No platform is delivered from
 compile-only or fake tests. Stop on a requirement invalidating result and return
@@ -652,7 +612,7 @@ dependencies and disposable probes. Do not use added-plus-removed edit churn.
 Shared foundations/tests are counted once in their owning Windows prerequisite.
 Every canonical slice has separate inclusive production/test line ranges.
 
-Project envelope: **12,408–19,390 production lines** and **15,299–23,830 test
+Project envelope: **11,848–18,640 production lines** and **14,629–23,180 test
 lines**. This includes a conditional Mac closed-lid envelope of 800–1,600 production
 and 900–1,800 test lines, not a chosen mechanism or a ready implementation task.
 The design investigation counts zero shipped/test code because it delivers
@@ -660,12 +620,12 @@ planning evidence. Estimates have greenfield and native/hardware uncertainty;
 real evidence can require an affected reviewed replan. There is no agreed global
 slice cap, time estimate or new accounting mechanism.
 
-Windows slices 1–12 and the intervening CI slice 19 are authorized for delivery
+Windows slices 1–12.1 and the intervening slices 19 and 20 are authorized for delivery
 under the retained campaign,
 subject to their explicit engineering, current review and physical acceptance
 prerequisites. Slice 8.4 is replaced by 8.4.1, which retains its complete stale-save behavior and line envelope and explicitly owns the frontend save-revision regression. The original 8.4 intent and published source remain history. Slice 8.4.1 is the required follow-up to 8.1 and owns the shared revision fields needed to reject stale desktop configuration saves before application/T3 setup in 8.2.1 and 8.2.2 proceeds. Existing source may be reused only after current admission and enrollment; its earlier publication does not establish campaign acceptance or a historical pre-work check. This authority does not permit merge or release.
-Slice 13 requires completed Windows and real Mac access. Slices 15–16 are not ready
+Slice 13 requires completed Windows and real Mac access. Slices 15 and 16.1 are not ready
 until the retained Mac mechanism decision, updated engineering and renewed affected
-review/approval exist. Linux slices 17–18 depend on complete Mac delivery. The
+review/approval exist. Linux slices 17.1 and 18.1 depend on complete Mac delivery. The
 whole-project design must preserve this partial readiness rather than claim a
 finished ready-to-implement stack or quietly omit later platforms.

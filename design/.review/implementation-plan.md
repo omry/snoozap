@@ -3,19 +3,19 @@ artifact: swe-design-review-attestation
 schema_version: 5
 scope_key: 76349cc404595105c0e333cc57bba66f39f9f9c09573de7a2507933e516946ab
 scope: {"kind": "path", "primary_target": "design/implementation-plan.md", "repository": ".", "selector": "design/implementation-plan.md"}
-review_content_identity_sha256: bbae39245dc4ba58a70dcdb4b591f2de4b187646fbec52e29f0e70304318e723
-target_content_identity_sha256: ffd1c7bee25ec78e50bb4b95eff0350938652063ae40e161b5e3d2769eb49a33
-baseline_content_identity_sha256: 8a456abae8e20de59861c296b8c67cd2ccc31e1925b40b5dd886b6e28a3f13b0
-target_documents: [{"executable": false, "path": "design/implementation-plan.md", "repository": ".", "sha256": "635e1204f5356d99b5cd719d8905f6273e5a14cc33d6f9390e6f47ddf50403c5"}, {"executable": false, "path": "design/slices.json", "repository": ".", "sha256": "0050c37ec59a705eca05e7143a98971f530fb96c092d29f3238bc72323166e9d"}]
-baseline_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "8906595a68f69aa9bfb9a744578e25e033add00612475a29710b9107bb3d0648"}, {"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
-design_dependency_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "8906595a68f69aa9bfb9a744578e25e033add00612475a29710b9107bb3d0648"}, {"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "adb9cbecaaa4d7dee037f59284756fd54d73feb237257b67d4ad63a964f34e0e"}]
-plan_binding: {"base_revision": "57288f0fcdf966a74b0eb6934dd7b48007d8dfc8", "documents": [{"executable": false, "path": "design/implementation-plan.md", "plan_key": "snoozap", "sha256": "635e1204f5356d99b5cd719d8905f6273e5a14cc33d6f9390e6f47ddf50403c5", "slice_convention": "hierarchical-v1"}], "predecessors": [{"executable": false, "path": "design/implementation-plan.md", "sha256": "0e7ec870dcb25ddf31be3ff6f6e42932edf5bfa01bcde6732b8c7f53c625a5a7"}]}
+review_content_identity_sha256: 61dd3086a7243ed87f3339db7ca9af9149b29cfd6ae44e8c778940db4f36c8cc
+target_content_identity_sha256: 5fbd74bdef952e78d753efe5e427dd2570c6c11f68940ccfcef3da514c9a7783
+baseline_content_identity_sha256: 4172fef7c8a177bd339ba45244bf985105605746a34afa01242a62aa9c89d573
+target_documents: [{"executable": false, "path": "design/implementation-plan.md", "repository": ".", "sha256": "35dcd491ff2703e22a20cfc1e15ff09b6e51e335ff4859de7c13b4c97b75a2cf"}, {"executable": false, "path": "design/slices.json", "repository": ".", "sha256": "9759014a6fa40c0ef0812c7ef7a23195d88dcf9ef7bd34c78a358637dfc886bc"}]
+baseline_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "9cee431042a2e112fdcec7da565f52bef19c7bb333919ca2798b3166d52de14e"}, {"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "2983fac31d5067b77d0bfdcd97ccea5eed17c8c795187d3060234cc363bd0366"}]
+design_dependency_documents: [{"executable": false, "path": "design/high-level-design.md", "repository": ".", "sha256": "9cee431042a2e112fdcec7da565f52bef19c7bb333919ca2798b3166d52de14e"}, {"executable": false, "path": "design/requirements.md", "repository": ".", "sha256": "2983fac31d5067b77d0bfdcd97ccea5eed17c8c795187d3060234cc363bd0366"}]
+plan_binding: {"base_revision": "0e4d35af343d9af91805628dc4d88bf447170878", "documents": [{"executable": false, "path": "design/implementation-plan.md", "plan_key": "snoozap", "sha256": "35dcd491ff2703e22a20cfc1e15ff09b6e51e335ff4859de7c13b4c97b75a2cf", "slice_convention": "hierarchical-v1"}], "predecessors": [{"executable": false, "path": "design/implementation-plan.md", "sha256": "635e1204f5356d99b5cd719d8905f6273e5a14cc33d6f9390e6f47ddf50403c5"}]}
 document_repository: "."
 document_path: "design/implementation-plan.md"
-document_revision_provenance: "57288f0fcdf966a74b0eb6934dd7b48007d8dfc8"
-document_sha256: 635e1204f5356d99b5cd719d8905f6273e5a14cc33d6f9390e6f47ddf50403c5
+document_revision_provenance: "0e4d35af343d9af91805628dc4d88bf447170878"
+document_sha256: 35dcd491ff2703e22a20cfc1e15ff09b6e51e335ff4859de7c13b4c97b75a2cf
 verdict: clean
-attested_at: 2026-12-29T16:36:55Z
+attested_at: 2027-01-01T14:36:03Z
 ---
 <!-- swe-design-review-attestation:v5 -->
 
