@@ -538,6 +538,60 @@ func (o *recordingOwner) endUpdates() {
 }
 func (o *recordingOwner) Close(context.Context) error { return nil }
 
+func TestNativeTUIEditsConfiguration(t *testing.T) {
+	requireNative(t)
+	dir := filepath.Join(t.TempDir(), "owner")
+	owner, err := app.Start(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close(context.Background())
+	before, err := owner.Execute(context.Background(), model.Command{Operation: "mode", Mode: model.Awake, Duration: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := startTUIConsole(t, "")
+	c.waitText(t, "Selected: ")
+	c.send(t, "c")
+	c.waitText(t, "Ctrl+S save")
+	// Page Down to the end, go to the battery floor line and change 20 to 15.
+	c.send(t, strings.Repeat("\x1b[6~", 5)+strings.Repeat("\x1b[A", 5)+"\x1b[F\x1b[D\x7f\x7fq\x7f15")
+	c.waitText(t, "15")
+	c.send(t, "\x13")
+	c.waitText(t, "Configuration saved")
+	after, err := owner.Snapshot(context.Background())
+	if err != nil || after.ConfigurationRevision == before.ConfigurationRevision || after.Mode != model.Awake || after.Deadline == nil || !after.Deadline.Equal(*before.Deadline) || !nativeHoldAccepted(after) {
+		t.Fatal("save was not applied, or changed the timer or hold", after, err)
+	}
+	data, err := owner.ExportConfig(context.Background())
+	if err != nil || !bytes.Contains(data, []byte(`"floor_percent": 15`)) {
+		t.Fatalf("saved configuration is %s (%v)", data, err)
+	}
+	// Escape discards a draft, and letters are controls again. Until the screen
+	// has read Escape, w is only more text in the draft.
+	c.clearOutput()
+	c.send(t, "c")
+	c.waitText(t, "Ctrl+S save")
+	c.send(t, "q")
+	c.send(t, "\x1b")
+	last := after
+	for deadline := time.Now().Add(10 * time.Second); last.Deadline != nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("Escape did not close the editor", c.text())
+		}
+		time.Sleep(200 * time.Millisecond)
+		c.send(t, "w")
+		if last, err = owner.Snapshot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last.Mode != model.Awake || last.ConfigurationRevision != after.ConfigurationRevision {
+		t.Fatal("a cancelled draft was saved", last)
+	}
+	c.send(t, "q")
+	c.waitExit(t, 0)
+}
+
 // This owner sends no updates, so no newer snapshot can overtake the refresh.
 func TestNativeTUIRefreshesOnce(t *testing.T) {
 	requireNative(t)

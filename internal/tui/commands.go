@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,14 +13,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/term"
+	"github.com/omry/snoozap/internal/config"
 	"github.com/omry/snoozap/internal/model"
 )
 
 const (
-	// The queued writes are capped at 16 MiB total.
+	// One write holds a full frame of a 640x180 terminal at four bytes per cell.
+	// The queued writes are capped at 128 MiB total.
 	terminalOutputQueueItems = 256
-	terminalOutputMaxWrite   = 1 << 16
-	terminalOutputDrainTime  = 50 * time.Millisecond
+	terminalOutputMaxWrite   = 1 << 19
+	terminalOutputDrainTime  = 500 * time.Millisecond
 )
 
 var errTerminalOutputQueueFull = errors.New("terminal output queue full")
@@ -277,6 +280,15 @@ type reply struct {
 	err      error
 	refresh  bool
 }
+type configReply struct {
+	snapshot model.Snapshot
+	text     string
+	err      error
+}
+type saveReply struct {
+	snapshot model.Snapshot
+	err      error
+}
 type stream struct {
 	updates <-chan model.Snapshot
 	err     error
@@ -296,6 +308,42 @@ func (m screen) receive() tea.Msg {
 		return observed{s, ok}
 	case <-m.ctx.Done():
 		return observed{}
+	}
+}
+
+// loadConfig pairs the configuration with the exact revision that it has.
+// Local IPC removes the line breaks, so it formats the text again.
+func (m screen) loadConfig() tea.Msg {
+	ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+	defer cancel()
+	for range 3 {
+		before, err := m.service.Snapshot(ctx)
+		if err != nil {
+			return configReply{err: err}
+		}
+		data, err := m.service.ExportConfig(ctx)
+		if err != nil {
+			return configReply{err: err}
+		}
+		after, err := m.service.Snapshot(ctx)
+		if err != nil {
+			return configReply{err: err}
+		}
+		if after.SchemaVersion != 1 || after.ConfigurationRevision != before.ConfigurationRevision {
+			continue
+		}
+		cfg, err := config.Parse(bytes.NewReader(data))
+		if err == nil {
+			data, err = config.Export(cfg)
+		}
+		return configReply{after, string(data), err}
+	}
+	return configReply{err: model.ErrConfigurationChanged}
+}
+func (m screen) save(cfg config.Config, revision string) tea.Cmd {
+	return func() tea.Msg {
+		r := m.command(model.Command{Operation: "config", Configuration: &cfg, ConfigurationRevision: &revision}, false)().(reply)
+		return saveReply{r.snapshot, r.err}
 	}
 }
 func (m screen) command(cmd model.Command, refresh bool) tea.Cmd {
