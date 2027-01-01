@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -112,10 +113,10 @@ func (m screen) View() tea.View {
 	if m.foreground {
 		exit = "q stop/release"
 	}
-	if m.uncertain {
+	if m.uncertain && m.config.state == "" {
 		lines = append(lines, "Mode changes locked; r refresh")
 	}
-	pages := "p/h/Tab view | r refresh"
+	pages := "c config | p/h/Tab | r refresh"
 	if full := pages + " | up/down"; ansi.StringWidth(full) <= m.width {
 		pages = full
 	}
@@ -126,10 +127,30 @@ func (m screen) View() tea.View {
 			footer = append([]string{m.message}, footer...)
 		}
 	}
+	if m.config.state != "" {
+		extra, rows, footer = []string{"Configuration editor"}, nil, []string{"Ctrl+S save | Esc cancel"}
+		if m.config.state != "editing" {
+			rows = []string{map[string]string{"loading": "Configuration loading", "failed": "Unavailable; Ctrl+R retry"}[m.config.state]}
+			footer = []string{"Esc cancel"}
+		}
+		if m.message != "" {
+			text := strings.Split(ansi.Wrap(m.message, m.width, ""), "\n")
+			footer = append(text[:min(2, len(text))], footer...)
+		}
+	}
 	extra = extra[:min(len(extra), max(0, m.height-len(lines)-len(footer)-1))]
 	lines = append(lines, extra...)
 	capacity := max(0, m.height-len(lines)-len(footer))
 	start := min(m.offset, len(rows))
+	var cursor *tea.Cursor
+	if m.config.state != "" {
+		start = 0 // the offset belongs to the page behind the editor
+	}
+	if m.config.state == "editing" {
+		var x, y int
+		rows, x, y = m.config.view(m.width, capacity)
+		cursor = tea.NewCursor(x, len(lines)+y)
+	}
 	lines = append(lines, rows[start:min(len(rows), start+capacity)]...)
 	lines = append(lines, footer...)
 	// Clip by terminal cell width, not bytes; wide/combining characters cannot
@@ -138,6 +159,8 @@ func (m screen) View() tea.View {
 		lines = []string{"Resize to at least 32x10", exit + " | Ctrl+C exits"}
 		if m.editing {
 			lines = []string{"Resize to continue timer entry", "Draft kept | Ctrl+C exits"}
+		} else if m.config.state != "" {
+			lines, cursor = []string{"Resize to continue editing", "Draft kept | Ctrl+C exits"}, nil
 		}
 	}
 	for n := range lines {
@@ -146,5 +169,41 @@ func (m screen) View() tea.View {
 	lines = lines[:min(len(lines), max(1, m.height))]
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
+	v.Cursor = cursor
 	return v
+}
+
+// view returns the draft lines around the cursor and the cursor's cell.
+func (d draft) view(width, height int) (rows []string, x, y int) {
+	top := strings.LastIndexByte(d.text[:d.cursor], '\n') + 1
+	prefix := visible(d.text[top:d.cursor])
+	before := ansi.StringWidth(prefix)
+	for ; top > 0 && y < height/2; y++ {
+		top = strings.LastIndexByte(d.text[:top-1], '\n') + 1
+	}
+	left := max(0, before-width+1)
+	if ansi.StringWidth(ansi.Cut(prefix, left, before)) > before-left {
+		left++ // the cut would keep a wide character that starts one cell earlier
+	}
+	for text, more := d.text[top:], true; more && len(rows) < height; {
+		var line string
+		line, text, more = strings.Cut(text, "\n")
+		line = ansi.Cut(visible(line), left, left+width)
+		// Some characters use no cell, so a limit on cells does not limit bytes.
+		rows = append(rows, strings.ToValidUTF8(line[:min(len(line), 4*width)], ""))
+	}
+	return rows, before - left, y
+}
+
+// visible marks characters that a terminal would hide or act on. It also marks
+// each character that joins the one before it: terminals differ in the cells
+// that they use for such a pair, and the cursor must stop at each character.
+func visible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.M, unicode.Zl, unicode.Zp) ||
+			strings.ContainsRune("\u0e33\u0eb3\uff9e\uff9f", r) || r >= 0x1f3fb && r <= 0x1f3ff || r >= 0x1f1e6 && r <= 0x1f1ff {
+			return '\ufffd'
+		}
+		return r
+	}, s)
 }
