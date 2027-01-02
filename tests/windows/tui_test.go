@@ -613,6 +613,46 @@ func TestNativeTUIRefreshesOnce(t *testing.T) {
 	owner.endUpdates()
 }
 
+type computersOwner struct{ recordingOwner }
+
+func (o *computersOwner) Wake(_ context.Context, r model.WakeRequest) (model.WakeStatus, error) {
+	o.record(r.Action + r.ID)
+	c := model.WakeComputer{ID: setupComputer, Name: "FIXTURE", State: "not-seen"}
+	if r.Action == "send" {
+		c.Wake = &model.WakeResult{Result: model.WakeUnconfirmed}
+	}
+	return model.WakeStatus{Network: "Home", Enabled: true, Computers: []model.WakeComputer{c}}, nil
+}
+
+func TestNativeTUIWakesAComputer(t *testing.T) {
+	requireNative(t)
+	owner := &computersOwner{}
+	listener, err := ipc.Listen(context.Background(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	c := startTUIConsole(t, "")
+	c.waitText(t, "Selected: ")
+	c.send(t, "o")
+	c.waitText(t, "> FIXTURE: not seen")
+	c.send(t, "\r")
+	c.waitText(t, "Wake: no answer in 60 s")
+	c.send(t, "p")
+	c.waitText(t, "Probes")
+	// Only the page that is shown asks.
+	time.Sleep(200 * time.Millisecond)
+	before := owner.recorded()
+	time.Sleep(3 * time.Second)
+	c.send(t, "q")
+	c.waitExit(t, 0)
+	got := owner.recorded()
+	if sends := strings.Count(strings.Join(got, " "), "send"+setupComputer); sends != 1 || len(got) != len(before) || got[1] != "list" {
+		t.Fatal("owner received", before, got)
+	}
+	owner.endUpdates()
+}
+
 func TestNativeTUIEndsWhenItsOwnerIsReplaced(t *testing.T) {
 	requireNative(t)
 	for name, request := range map[string]string{"idle": "", "refresh": "r", "allow sleep": "s", "history": "h"} {

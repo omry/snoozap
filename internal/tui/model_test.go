@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,9 @@ type fakeService struct {
 	snapshotCalls atomic.Int32
 	records       []history.Record
 	historyCalls  int
+	wakes         []model.WakeRequest
+	computers     model.WakeStatus
+	wakeErr       error
 	ready         chan struct{}
 	updates       chan model.Snapshot
 	closedCh      chan struct{}
@@ -49,6 +53,13 @@ func (s *fakeService) Execute(_ context.Context, c model.Command) (model.Snapsho
 func (s *fakeService) History(context.Context) (history.Snapshot, error) {
 	s.historyCalls++
 	return history.Snapshot{SchemaVersion: 1, Records: s.records}, s.err
+}
+func (s *fakeService) Wake(ctx context.Context, r model.WakeRequest) (model.WakeStatus, error) {
+	if _, limited := ctx.Deadline(); !limited {
+		return model.WakeStatus{}, errors.New("no time limit")
+	}
+	s.wakes = append(s.wakes, r)
+	return s.computers, s.wakeErr
 }
 func (s *fakeService) Close(ctx context.Context) error {
 	s.closed.Add(1)
@@ -145,11 +156,263 @@ func open(t *testing.T, m screen, page int) screen {
 			t.Fatal("History was not requested")
 		}
 		m, _ = update(m, cmd())
+	} else if page == computersPage {
+		m, cmd = update(m, key("o"))
+		m, _ = update(m, cmd())
 	}
 	if m.page != page || m.busy {
 		t.Fatal("page did not open", page, m.page, m.busy)
 	}
 	return m
+}
+
+const desk, laptop, id3 = "ABCDEFGHIJKLMNOPQRSTUVWXY2", "ABCDEFGHIJKLMNOPQRSTUVWXY3", "ABCDEFGHIJKLMNOPQRSTUVWXY4"
+
+func TestComputersPageShowsTheListAndSendsItsKeys(t *testing.T) {
+	m := fresh()
+	s := m.service.(*fakeService)
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	s.computers = model.WakeStatus{Network: "Ho\ame", Reason: "a\areason", Enabled: true, Full: true, Computers: []model.WakeComputer{
+		{ID: desk, Name: "DESK\x1b]0;x\a", State: "not-seen", Kept: true, OtherAddress: "02-00-5e-10-00-02"}, {ID: laptop, Name: "LAPTOP", State: "answers"}, {ID: id3, Name: "OLD", State: "unavailable"}}}
+	m, cmd := update(m, key("o"))
+	if v := m.View().Content; !strings.Contains(v, "Computers loading") || strings.Contains(v, "DESK") || !strings.Contains(v, "n network ? | m this PC ?") {
+		t.Fatal(v)
+	}
+	for _, k := range []string{"enter", "n"} {
+		if _, early := update(m, key(k)); early != nil {
+			t.Fatal("a change was sent before the list arrived")
+		}
+	}
+	m, _ = update(m, cmd())
+	for _, text := range []string{"a reason", "The list is full", "Computers on Ho me", "its name is announced. Any device on the network can", "> DESK ]0;x : not seen, kept\n  New address; x forgets the old\n  LAPTOP: answers\n  OLD: unavailable now\n", "n network on | m this PC off"} {
+		if v := m.View().Content; !strings.Contains(v, text) || strings.Contains(v, "asleep") || strings.Contains(v, "\a") {
+			t.Fatalf("%q is not in %s", text, v)
+		}
+	}
+	s.wakes = nil
+	for _, step := range []struct {
+		key  string
+		want model.WakeRequest
+	}{
+		{"enter", model.WakeRequest{Action: "send", ID: desk}}, {"down", model.WakeRequest{}}, {"e", model.WakeRequest{Action: "keep", ID: laptop}},
+		{"j", model.WakeRequest{}}, {"down", model.WakeRequest{}}, {"x", model.WakeRequest{Action: "forget", ID: id3}}, {"k", model.WakeRequest{}}, {"up", model.WakeRequest{}}, {"up", model.WakeRequest{}},
+		{"n", model.WakeRequest{Action: "network-off"}}, {"m", model.WakeRequest{Action: "allow-on"}}, {"enter", model.WakeRequest{Action: "send", ID: desk}},
+	} {
+		s.wakes = nil
+		m, cmd = update(m, key(step.key))
+		if step.want.Action == "" {
+			if cmd != nil {
+				t.Fatal(step.key, "sent a request")
+			}
+			continue
+		}
+		// A second change waits for the reply of the first one.
+		if next, again := update(m, key("e")); again != nil || !strings.Contains(next.View().Content, "Change pending") {
+			t.Fatal("a second request was sent, or nothing says why it was not")
+		}
+		m, _ = update(m, cmd())
+		if !slices.Equal(s.wakes, []model.WakeRequest{step.want}) || len(s.commands) != 0 {
+			t.Fatal(step.key, s.wakes, s.commands)
+		}
+	}
+	// The selection follows its computer, also when the list changes.
+	s.computers.Computers = []model.WakeComputer{{ID: laptop, Name: "LAPTOP"}, {ID: desk, Name: "DESK"}}
+	m, cmd = update(m, wakeTick(m.turn))
+	if m, _ = update(m, cmd()); !strings.Contains(m.View().Content, "> DESK") {
+		t.Fatal(m.View().Content)
+	}
+	s.computers.Computers, s.computers.Failure = s.computers.Computers[:1], "ref\aused"
+	m, cmd = update(m, key("x"))
+	if m, _ = update(m, cmd()); !strings.Contains(m.View().Content, "> LAPTOP") || !strings.Contains(m.View().Content, "ref used") {
+		t.Fatal(m.View().Content)
+	}
+	s.computers.Computers = nil
+	m, cmd = update(m, wakeTick(m.turn))
+	if m, _ = update(m, cmd()); !strings.Contains(m.View().Content, "No computers remembered") {
+		t.Fatal(m.View().Content)
+	}
+	if _, cmd = update(m, key("enter")); cmd != nil {
+		t.Fatal("a wake was sent without a computer")
+	}
+}
+
+// A computer that is remembered on two networks is one row.
+func TestComputerOnTwoNetworksIsOneRow(t *testing.T) {
+	m := fresh()
+	m.service.(*fakeService).computers = model.WakeStatus{Network: "Home", Computers: []model.WakeComputer{{ID: desk, Name: "OLD", State: "unavailable"}, {ID: desk, Name: "DESK", State: "answers"}, {ID: desk, Name: "OLD", State: "unavailable"}, {ID: laptop, Name: "LAPTOP", State: "not-seen"}}}
+	m = open(t, m, computersPage)
+	if v := m.View().Content; !strings.Contains(v, "> DESK: answers\n  LAPTOP: not seen\n") || strings.Contains(v, "OLD") {
+		t.Fatal(v)
+	}
+	if m, _ = update(m, key("down")); !strings.Contains(m.View().Content, "  DESK: answers\n> LAPTOP: not seen\n") {
+		t.Fatal(m.View().Content)
+	}
+	m.width, m.computers.Computers[0].Name, m.computers.Computers[0].Kept = 32, "living-room-media-computer-upstairs", true
+	if v := m.View().Content; !strings.Contains(v, "  living-room-me…: answers, kept\n") {
+		t.Fatal(v)
+	}
+}
+
+// A refusal belongs to the page, not to an editor or an uncertain mode change.
+func TestWakeRefusalIsShownOnlyOnItsPage(t *testing.T) {
+	m := fresh()
+	s := m.service.(*fakeService)
+	s.computers = model.WakeStatus{Reason: "a reason", Computers: []model.WakeComputer{{ID: desk, Name: "DESK"}}}
+	m = open(t, m, computersPage)
+	m.width, m.height, m.uncertain = 32, 10, true
+	s.computers.Failure = "refused"
+	m, cmd := update(m, key("enter"))
+	for _, k := range []string{"c", "t"} {
+		m := m
+		m.uncertain = false
+		m, _ = update(m, key(k))
+		m, _ = update(m, cmd())
+		if v := m.View().Content; k == "c" && strings.Contains(v, "refused") || strings.Contains(m.message, "refused") {
+			t.Fatal(k, v)
+		}
+	}
+	m, _ = update(m, cmd())
+	if v := m.View().Content; !strings.Contains(v, "refused\na reason\n> DESK") {
+		t.Fatal(v)
+	}
+	m.width, m.height, m.uncertain, m.message, m.wakeMessage = 80, 24, false, "Change confirmed", "a reason"
+	if v := m.View().Content; !strings.Contains(v, "a reason\nChange confirmed\n") || strings.Count(v, "a reason") != 1 || strings.Index(v, "a reason") > strings.Index(v, "Activity: ") {
+		t.Fatal(v)
+	}
+}
+
+// An older result never stands beside the result of a newer change.
+func TestModeAndComputerMessagesReplaceEachOther(t *testing.T) {
+	m := fresh()
+	s := m.service.(*fakeService)
+	s.computers.Computers = []model.WakeComputer{{ID: desk, Name: "DESK"}}
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	m = open(t, m, computersPage)
+	m.message = "Change confirmed"
+	s.computers.Failure = "refused"
+	m, cmd := update(m, key("m"))
+	if v := m.View().Content; !strings.Contains(v, "Change pending") || strings.Contains(v, "Change confirmed") {
+		t.Fatal(v)
+	}
+	busy := m
+	busy.waking, busy.busy, busy.message = false, true, "Change pending"
+	if busy, _ = update(busy, key("m")); busy.message == "" {
+		t.Fatal("the message of a waiting mode change was lost")
+	}
+	m, _ = update(m, cmd())
+	if v := m.View().Content; !strings.Contains(v, "refused") || strings.Contains(v, "Change confirmed") {
+		t.Fatal(v)
+	}
+	if next, _ := update(m, key("w")); !next.busy || strings.Contains(next.View().Content, "refused") {
+		t.Fatal(next.View().Content)
+	}
+	m.waking, m.wakeMessage = true, "Change pending"
+	if next, _ := update(m, key("w")); next.wakeMessage == "" {
+		t.Fatal("the message of a waiting computer change was lost")
+	}
+}
+
+func TestEveryWakeResultIsDistinctAndClaimsNoCause(t *testing.T) {
+	shown := map[string]bool{}
+	for _, result := range []string{model.WakeSent, model.WakeAlready, model.WakeReachable, model.WakeUnconfirmed, model.WakeSendFailed, model.WakeWrongNetwork} {
+		m := fresh()
+		m.width = 32
+		m.service.(*fakeService).computers.Computers = []model.WakeComputer{{ID: desk, Name: "DESK", Wake: &model.WakeResult{Result: result}}}
+		m = open(t, m, computersPage)
+		_, text, _ := strings.Cut(m.View().Content, "  Wake: ")
+		text, _, _ = strings.Cut(text, "\n")
+		if text == "" || shown[text] || strings.Contains(text, "woke") || ansi.StringWidth("  Wake: "+text) > 32 || text != wakeText[result] {
+			t.Error(result, text)
+		}
+		shown[text] = true
+	}
+}
+
+// Only the page that is shown asks, one request at a time.
+func TestComputersPageAsksOnlyWhileItIsShown(t *testing.T) {
+	m := fresh()
+	s := m.service.(*fakeService)
+	m, _ = update(m, observed{held(1, model.Auto), true})
+	s.computers.Reason, s.computers.Computers = "a reason", []model.WakeComputer{{ID: desk, Name: "DESK"}}
+	// Tab opens the page in the same way as its key.
+	if tab, cmd := update(open(t, m, historyPage), key("tab")); cmd == nil || tab.page != computersPage || tab.computersState != "loading" {
+		t.Fatal("Tab did not ask for the list")
+	}
+	m, slow := update(m, key("o"))
+	if m, cmd := update(m, key("w")); cmd == nil || !m.busy {
+		t.Fatal("a slow list blocked the mode keys")
+	}
+	late := slow()
+	away, _ := update(m, key("p"))
+	if next, cmd := update(away, late); cmd != nil || next.computersState != "loading" {
+		t.Fatal("a late list was used or repeated on another page")
+	}
+	if _, cmd := update(away, wakeTick(away.turn)); cmd != nil {
+		t.Fatal("another page asked")
+	}
+	// A return starts no second list while the first one is on its way.
+	back, _ := update(m, key("p"))
+	for range 20 {
+		var second tea.Cmd
+		if back, second = update(back, key("o")); second != nil {
+			t.Fatal("two lists are on their way")
+		}
+	}
+	back, cmd := update(back, late)
+	if cmd == nil || back.computersState != "loading" {
+		t.Fatal("an old list was used after the return, or no new one was requested")
+	}
+	back, repeat := update(back, cmd())
+	if repeat == nil || back.computersState != "loaded" {
+		t.Fatal("the list was not repeated")
+	}
+	if other, _ := update(back, key("p")); !other.asking {
+		if _, cmd := update(other, wakeTick(other.turn)); cmd != nil {
+			t.Fatal("another page asked")
+		}
+	}
+	// A change makes the waiting repetition old.
+	changed, _ := update(back, key("e"))
+	if _, cmd := update(changed, wakeTick(back.turn)); cmd != nil {
+		t.Fatal("two lists repeat")
+	}
+	// An editor or a small window hides the page; the repetition waits without a request.
+	hidden := back
+	hidden.config.state = "editing"
+	small := back
+	small.height = 9
+	for _, m := range []screen{hidden, small} {
+		for _, msg := range []tea.Msg{wakeTick(m.turn), wakeReply{turn: m.turn - 1, list: true}} {
+			asked := len(s.wakes)
+			next, repeat := update(m, msg)
+			if tick, ok := repeat().(wakeTick); !ok || int(tick) != next.turn || next.asking || len(s.wakes) != asked {
+				t.Fatal("a hidden page asked")
+			}
+		}
+	}
+	// A lost answer shows no old state and is asked again.
+	s.wakeErr = errors.New("lost")
+	back, cmd = update(back, wakeTick(back.turn))
+	back, repeat = update(back, cmd())
+	if v := back.View().Content; repeat == nil || strings.Contains(v, "DESK") || strings.Contains(v, "a reason") || !strings.Contains(v, "Computers unavailable; retrying") || !strings.Contains(v, "n network ? | m this PC ?") || strings.Contains(v, "Not confirmed") {
+		t.Fatal(v)
+	}
+	// A lost change says so, also after the next list.
+	s.wakeErr = nil
+	back, _ = update(back, wakeReply{turn: back.turn, list: true, value: s.computers})
+	s.wakeErr = errors.New("lost")
+	back, cmd = update(back, key("enter"))
+	back, _ = update(back, cmd())
+	s.wakeErr = nil
+	back, cmd = update(back, wakeTick(back.turn))
+	back, _ = update(back, cmd())
+	if v := back.View().Content; !strings.Contains(v, "Not confirmed; check the list") || !strings.Contains(v, "> DESK") {
+		t.Fatal(v)
+	}
+	back.service = struct{ model.Service }{s}
+	if reply := back.wake(model.WakeRequest{Action: "list"})().(wakeReply); reply.err == nil {
+		t.Fatal("a service without wake answered")
+	}
 }
 
 func TestEachControlSendsOneRequestAndShowsTheOwnerState(t *testing.T) {
@@ -1057,12 +1320,13 @@ func TestRefreshConfirmsOnlyCurrentState(t *testing.T) {
 func TestMinimumLayoutKeepsRequiredLines(t *testing.T) {
 	deadline := time.Now().Add(time.Hour)
 	long := strings.Repeat("reason ", 40)
-	rows := [][2]string{{"detail one", "detail two"}, {"probe-one: unknown", "probe-two: unknown"}, {"probe ok work", "  7 ms | HTTP 200"}}
+	rows := [][2]string{{"detail one", "detail two"}, {"probe-one: unknown", "probe-two: unknown"}, {"probe ok work", "  7 ms | HTTP 200"}, {"> DESK: not seen", "> LAPTOP: answers"}}
 	for _, foreground := range []bool{false, true} {
 		for page := range pageCount {
 			m := fresh()
 			s := m.service.(*fakeService)
 			s.records = []history.Record{{Operation: "probe", Result: "ok", ProbeID: "work", DurationMS: 7, StatusCode: 200}}
+			s.computers = model.WakeStatus{Reason: long, Full: true, Computers: []model.WakeComputer{{ID: desk, Name: "DESK", State: "not-seen"}, {ID: laptop, Name: "LAPTOP", State: "answers"}}}
 			m.width, m.height, m.foreground = 32, 10, foreground
 			m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Sequence: 2, Mode: model.AllowSleep, Deadline: &deadline, RemainingMS: 3599001,
 				NativeError: long, ConfigurationError: long, Reason: long, Limitations: []string{"detail one", "detail two", "detail three"},
@@ -1074,8 +1338,12 @@ func TestMinimumLayoutKeepsRequiredLines(t *testing.T) {
 			if len(lines) != 10 {
 				t.Fatalf("%d rows: %q", len(lines), lines)
 			}
-			for i, want := range []string{"SnooZap | Protection unconfirmed", "Native failure: reason", "Configuration: reason", "Selected: allow-sleep | 60m", "Mode changes locked; r refresh", "",
-				"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit, "c config | p/h/Tab | r refresh"} {
+			footer := []string{"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit}
+			if page == computersPage {
+				footer = []string{"Enter wake | e keep | x forget", "n network off | m this PC off", "w/t/a/s mode | " + exit}
+			}
+			for i, want := range append([]string{"SnooZap | Protection unconfirmed", "Native failure: reason", "Configuration: reason", "Selected: allow-sleep | 60m", "Mode changes locked; r refresh", ""},
+				append(footer, "c config | p/h/o/Tab | r refresh")...) {
 				if !strings.HasPrefix(lines[i], want) {
 					t.Fatalf("page %d line %d is %q, not %q: %q", page, i, lines[i], want, lines)
 				}
@@ -1108,6 +1376,16 @@ func TestMinimumLayoutKeepsRequiredLines(t *testing.T) {
 	m.width, m.height = 32, 10
 	m, _ = update(m, observed{model.Snapshot{SchemaVersion: 1, Mode: model.Auto, Activity: model.Inactive, Reason: "idle", Limitations: []string{"detail one"}}, true})
 	if v := m.View().Content; !strings.Contains(v, "idle") || !strings.Contains(v, "detail one") || strings.Contains(v, "Native failure") || strings.Contains(v, "Configuration") {
+		t.Fatal(v)
+	}
+	// The general lines leave room for all three rows of the selected computer, and alerts for two.
+	m.service.(*fakeService).computers = model.WakeStatus{Computers: []model.WakeComputer{{ID: id3, Name: "OLD"}, {ID: desk, Name: "DESK", OtherAddress: "02-00-5e-10-00-02", Wake: &model.WakeResult{Result: model.WakeUnconfirmed}}}}
+	m, _ = update(open(t, m, computersPage), key("down"))
+	if v := m.View().Content; !strings.Contains(v, "> DESK: unavailable now\n  Wake: no answer in 60 s\n  New address; x forgets the old\n") || len(strings.Split(v, "\n")) != 10 {
+		t.Fatal(v)
+	}
+	m.wakeMessage, m.computers.Reason, m.computers.Full = "This network is not set as a private network", long, true
+	if v := m.View().Content; !strings.Contains(v, "This network is not set as a\nprivate network\n> DESK: unavailable now\n  Wake: no answer in 60 s\n") || len(strings.Split(v, "\n")) != 10 {
 		t.Fatal(v)
 	}
 }
@@ -1166,8 +1444,8 @@ func TestFixedLabelsFitTheMinimumWidth(t *testing.T) {
 	if v := m.View().Content; !strings.HasPrefix(v, "SnooZap | Owner unavailable\n") || !strings.Contains(v, "Protection is unconfirmed") {
 		t.Fatal(v)
 	}
-	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "Mode changes locked; r refresh", "s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | q stop/release", "c config | p/h/Tab | r refresh", "Enter confirms | Esc cancels",
-		"Use a duration like 15m or 1h", "Resize to see full duration", "Resize to at least 32x10", "Resize to continue timer entry", "Resize to continue editing", "Draft kept | Ctrl+C exits", "Ctrl+S save | Esc cancel", "Unavailable; Ctrl+R retry", "Save unconfirmed; Ctrl+R checks", "Status / limitations", "History unavailable; h retry"} {
+	for _, label := range []string{"Native failure: ", "Configuration: ", "Selected: allow-sleep | >99999m", "Mode unavailable", "Mode changes locked; r refresh", "s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | q stop/release", "c config | p/h/o/Tab | r refresh", "Enter confirms | Esc cancels",
+		"Use a duration like 15m or 1h", "Resize to see full duration", "Resize to at least 32x10", "Resize to continue timer entry", "Resize to continue editing", "Draft kept | Ctrl+C exits", "Ctrl+S save | Esc cancel", "Unavailable; Ctrl+R retry", "Save unconfirmed; Ctrl+R checks", "Status / limitations", "History unavailable; h retry", "Enter wake | e keep | x forget", "n network off | m this PC off", "w/t/a/s mode | q stop/release", "Computers unavailable; retrying", "  New address; x forgets the old"} {
 		if w := ansi.StringWidth(label); w > 32 {
 			t.Errorf("%q needs %d cells", label, w)
 		}

@@ -122,6 +122,22 @@ func (b *StatusBridge) T3Setup(request model.T3Request) (model.T3Result, error) 
 	return value, nil
 }
 
+// Computers does not use the command lock: a list can take seconds, and it must
+// not refuse a mode change. The owner protects the wake settings.
+func (b *StatusBridge) Computers(request model.WakeRequest) (model.WakeStatus, error) {
+	control, ok := b.controller.service.(model.WakeControl)
+	if !ok {
+		return model.WakeStatus{}, model.ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(b.controller.ctx, 5*time.Second)
+	defer cancel()
+	value, err := control.Wake(ctx, request)
+	if err != nil {
+		return model.WakeStatus{}, errors.New("Computers unavailable")
+	}
+	return value, nil
+}
+
 func (b *StatusBridge) HistoryRead() (history.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(b.controller.ctx, 5*time.Second)
 	defer cancel()

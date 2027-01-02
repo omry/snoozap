@@ -41,6 +41,7 @@
   <nav aria-label="Maintenance views" class="buttons">
     <button type="button" data-view="rules" aria-pressed="true" aria-controls="rules-panel">Rules</button>
     <button type="button" data-view="history" aria-pressed="false" aria-controls="history-panel">History</button>
+    <button type="button" data-view="computers" aria-pressed="false" aria-controls="computers-panel">Computers</button>
     <button type="button" data-view="settings" aria-pressed="false" aria-controls="settings-panel">Settings</button>
   </nav>
   <form id="configuration" novalidate>
@@ -56,6 +57,7 @@
     <p id="setup-message" role="status" aria-live="polite"></p>
   </form>
   <section id="history-panel" data-panel="history" aria-label="History" hidden></section>
+  <section id="computers-panel" data-panel="computers" aria-label="Computers" hidden></section>
   <section aria-labelledby="limitations-title"><h2 id="limitations-title">Limitations</h2><ul id="limitations"><li>Runtime limitations unavailable</li></ul></section>
   <footer>Closing this window keeps SnooZap running in the notification area. Use Quit SnooZap in its tray menu to stop it.</footer>
 </main>
