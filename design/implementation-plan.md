@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "a70bb7b097e3aad3e6c821ad053c972adb3ddb764a2897bb444ad9884f328c0e"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "051f308a0672895b38d912fb5942dacc20465fe7da0f59bb000e97dfbb10a38c"}
 ---
 # SnooZap implementation plan
 
@@ -49,11 +49,13 @@ The full public OS/hardware support matrix is populated from actual acceptance,
 not from successful cross-compilation. Mac versions/hardware and Linux desktops
 are selected and tested in their phases before support claims.
 
-Windows completes every agreed Windows journey, including optional wake,
-before Mac investigation begins. Mac completion includes required closed-lid
+Windows completes every agreed Windows journey, including optional wake, before
+Windows is delivered and before Mac product code starts, unless a reviewed plan
+change moves the open part of 12.1. By owner decision of 2027-01-02 the Mac
+investigation (slice 13) runs earlier. Mac completion includes required closed-lid
 work under declared conditions before Linux implementation begins. A temporarily
-unavailable test machine does not justify marking a platform delivered. Do not
-ship an early Linux helper for the media PC. WSL integration is part of Windows.
+unavailable test machine does not justify marking a platform delivered. Do not ship
+an early Linux helper for the media PC. WSL integration is part of Windows.
 
 ## Code ownership and interfaces
 
@@ -473,10 +475,11 @@ the rules below.
 
 Slice 10.1 finds and remembers computers. Slice 10.2.1 wakes them, observes the
 outcome and serves the command line. Slice 10.2.2 adds the Computers page to the
-desktop window and the terminal, and the check with a physical computer. The split
-keeps each review small: 10.1 needed about 1,400 production lines instead of the
-forecast 500 to 750, mainly for Windows network and callback code. All three use the
-HLD rules without additions:
+desktop window and the terminal. The split keeps each review small: 10.1 needed about
+1,400 production lines instead of the forecast 500 to 750, mainly for Windows network
+and callback code. The last acceptance item of 10.2.2, a physical computer that wakes,
+was not passed. On 2027-01-02 the owner deferred it to slice 12.1. All three slices use
+the HLD rules without additions:
 
 - The runtime owner is the only component that announces, finds, remembers and
   wakes. CLI, desktop and TUI use local IPC.
@@ -507,6 +510,50 @@ DNS-SD adapter and acceptance.
 The guide for waking from outside the local network is `docs/wake-setup.md` in slice
 12.1. It names an always-on router and a remote session as examples. It makes no claim
 about a product that was not tested.
+
+## Slice 12.1 is partly done
+
+On 2027-01-02 the owner decided to leave slice 12.1 open, to write here what is missing,
+and to start the Mac work (slice 13) before it is complete. This list does not weaken
+the acceptance items in slices.json. Windows is not delivered, no Windows release is
+made, and Linux work does not start, before every item is done.
+
+The inventory still says that 13 depends on 12.1, because issued intent is not
+rewritten. So the Mac investigation runs now, as evidence and disposable experiments.
+Slice 13 is accepted, and Mac product code starts, only after 12.1 is complete or a
+reviewed plan change moves its open part behind the Mac slices.
+
+Done by earlier slices:
+
+- Autostart for the current user (slice 8.3). The path `autostart.go` of 12.1 is not needed.
+- CI builds the tray program and the console program on Windows.
+- Native tests in a virtual Windows system, as a standard user, cover manual and timed
+  modes, tray, window, terminal, configuration, History and the owner check.
+- One virtual Windows system woke another one that was asleep. The virtual machine host
+  did the work of the network card.
+
+Missing:
+
+- The portable archive with both programs, a manifest and checksums, and the scripts that
+  build it from the pinned toolchain.
+- The user guides `docs/windows.md` and `docs/wake-setup.md`.
+- A clear message when WebView2 is missing. By the source of Wails 3.1.0 the tray program
+  then ends without a message. The change needs `internal/desktop/app.go` or
+  `cmd/snoozap-tray/main.go`, which are not in the paths of 12.1, so it needs a reviewed
+  change of the paths first.
+- The integrated tests `tests/windows/end_to_end_test.go` and `tests/windows/release_test.go`.
+- A run of the packaged programs from a clean extraction as a standard user, including the
+  console program on a system without WebView2.
+- The complete user journeys on one final build, with a real T3 sign-in, blocked and
+  revoked T3 authorization, and WSL, and the supported system matrix.
+- Physical checks: S3 sleep and resume, Modern Standby on AC and battery, battery limits,
+  lock and display-off, normal idle sleep after a release, release after a crash, and a
+  physical computer that is woken by another running SnooZap. The record names its adapter,
+  firmware and sleep state.
+
+The physical checks need this hardware: a computer that supports S3 sleep and Wake-on-LAN
+on a wired network card, a second Windows system that sends, and a portable computer with
+Modern Standby and a battery.
 
 ## Platform-specific remaining work
 
@@ -589,7 +636,7 @@ instructions count as production lines under the existing estimate convention.
 | Requirement 3: generic/T3/HTTP/power plus logical combinations | 2 owns logic; 3/5/6 own adapters; 12.1 verifies Windows/WSL with actual T3 work |
 | Requirement 4: per-probe errors and defensive default | 1/2/5/6 own policies/observations; 8/9 explain them; 12.1 verifies outage/recovery and mixed expressions |
 | Requirement 5: native UI/TUI/status/history/simple controls | 4/7/8/9; 12.1 verifies manual zero-setup/timed mode, monitoring distinctions, diagnostics and access |
-| Requirement 6: complete Windows before Mac/Linux | 12.1 is a hard dependency for 13; 16.1 is a hard dependency for 17.1 |
+| Requirement 6: complete Windows before its delivery and before Linux | 12.1 is a hard dependency for 13; only the Mac investigation runs earlier, by owner decision of 2027-01-02; 16.1 is a hard dependency for 17.1 |
 | Requirement 7: Mac closed-lid on AC/battery | 13 owner-deferred hardware/mechanism decision; 15 conditional implementation; 16.1 physical acceptance; no idle-only substitution |
 | Requirement 8: wake of remembered SnooZap computers, truthful results and no network server | 10.1/10.2.1/10.2.2 own finding, memory, wake and its controls; 12.1/16.1/18.1 verify actual target wake and the absence of a listening socket |
 | Prose: battery limits, startup/reset, display/locking | 2/3 own common/Windows behavior; 14.1/15/17.1 own native additions; complete platform slices verify actual outcomes |
@@ -628,7 +675,8 @@ Windows slices 1–12.1 and the intervening slices 19 and 20 are authorized for 
 under the retained campaign,
 subject to their explicit engineering, current review and physical acceptance
 prerequisites. Slice 8.4 is replaced by 8.4.1, which retains its complete stale-save behavior and line envelope and explicitly owns the frontend save-revision regression. The original 8.4 intent and published source remain history. Slice 8.4.1 is the required follow-up to 8.1 and owns the shared revision fields needed to reject stale desktop configuration saves before application/T3 setup in 8.2.1 and 8.2.2 proceeds. Existing source may be reused only after current admission and enrollment; its earlier publication does not establish campaign acceptance or a historical pre-work check. This authority does not permit merge or release.
-Slice 13 requires completed Windows and real Mac access. Slices 15 and 16.1 are not ready
+Slice 13 requires real Mac access. By owner decision of 2027-01-02 its investigation
+starts while slice 12.1 is open. Slices 15 and 16.1 are not ready
 until the retained Mac mechanism decision, updated engineering and renewed affected
 review/approval exist. Linux slices 17.1 and 18.1 depend on complete Mac delivery. The
 whole-project design must preserve this partial readiness rather than claim a
