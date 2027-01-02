@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -75,11 +76,16 @@ func (m screen) View() tea.View {
 		request = "Last observed: " + request
 	}
 	extra := []string{reason, request, fmt.Sprintf("Activity: %s | Monitoring: %t | Battery: %s", safe(string(s.Activity)), s.Monitoring, safe(s.Battery.Source))}
-	if m.message != "" && !m.uncertain && !m.editing {
+	if m.message != "" && !m.uncertain && !m.editing && m.page != computersPage {
 		extra = append(extra, m.message)
 	}
-	var rows []string
+	var alerts, rows []string // alerts come before the other notes
+	first, last := 0, 1       // the rows that stay visible
 	switch m.page {
+	case computersPage:
+		var notes []string
+		alerts, notes, rows, first, last = m.computerRows()
+		extra = append(extra, notes...)
 	case probesPage:
 		extra = append(extra, "Probes")
 		for _, p := range s.Probes {
@@ -116,11 +122,19 @@ func (m screen) View() tea.View {
 	if m.uncertain && m.config.state == "" {
 		lines = append(lines, "Mode changes locked; r refresh")
 	}
-	pages := "c config | p/h/Tab | r refresh"
+	pages := "c config | p/h/o/Tab | r refresh"
 	if full := pages + " | up/down"; ansi.StringWidth(full) <= m.width {
 		pages = full
 	}
 	footer := []string{"s releases hold; no Sleep cmd", "w stay awake | t timed | a auto", "s allow sleep | " + exit, pages}
+	if m.page == computersPage {
+		network, allowed := "?", "?"
+		if m.computersState == "loaded" {
+			onOff := map[bool]string{true: "on", false: "off"}
+			network, allowed = onOff[m.computers.Enabled], onOff[m.computers.Allowed]
+		}
+		footer = []string{"Enter wake | e keep | x forget", "n network " + network + " | m this PC " + allowed, "w/t/a/s mode | " + exit, pages}
+	}
 	if m.editing {
 		footer = []string{durationLabel + safe(m.duration), "Enter confirms | Esc cancels"}
 		if m.message != "" {
@@ -128,7 +142,7 @@ func (m screen) View() tea.View {
 		}
 	}
 	if m.config.state != "" {
-		extra, rows, footer = []string{"Configuration editor"}, nil, []string{"Ctrl+S save | Esc cancel"}
+		alerts, extra, rows, footer = nil, []string{"Configuration editor"}, nil, []string{"Ctrl+S save | Esc cancel"}
 		if m.config.state != "editing" {
 			rows = []string{map[string]string{"loading": "Configuration loading", "failed": "Unavailable; Ctrl+R retry"}[m.config.state]}
 			footer = []string{"Esc cancel"}
@@ -138,10 +152,15 @@ func (m screen) View() tea.View {
 			footer = append(text[:min(2, len(text))], footer...)
 		}
 	}
-	extra = extra[:min(len(extra), max(0, m.height-len(lines)-len(footer)-1))]
-	lines = append(lines, extra...)
+	room := m.height - len(lines) - len(footer)
+	alerts = alerts[:min(len(alerts), max(0, room-min(2, last-first)))]
+	extra = extra[:min(len(extra), max(0, room-len(alerts)-(last-first)))]
+	lines = slices.Concat(lines, alerts, extra)
 	capacity := max(0, m.height-len(lines)-len(footer))
 	start := min(m.offset, len(rows))
+	if m.page == computersPage {
+		start = min(first, max(0, last-capacity))
+	}
 	var cursor *tea.Cursor
 	if m.config.state != "" {
 		start = 0 // the offset belongs to the page behind the editor
@@ -171,6 +190,73 @@ func (m screen) View() tea.View {
 	v.AltScreen = true
 	v.Cursor = cursor
 	return v
+}
+
+// wakeText never says that a packet woke a computer.
+var wakeText = map[string]string{
+	model.WakeSent:         "packets sent, waiting",
+	model.WakeAlready:      "it already answered",
+	model.WakeReachable:    "it answered in 60 s",
+	model.WakeUnconfirmed:  "no answer in 60 s",
+	model.WakeSendFailed:   "packets not sent",
+	model.WakeWrongNetwork: "wrong network",
+}
+
+// computerRows returns the notes, the list and the rows of the selection.
+func (m screen) computerRows() (alerts, notes, rows []string, first, last int) {
+	s := m.computers
+	wrap := func(text string) []string { return strings.Split(ansi.Wrap(text, m.width, ""), "\n") }
+	if m.wakeMessage != "" {
+		alerts = append(alerts, wrap(m.wakeMessage)...)
+	}
+	if m.message != "" && !m.uncertain && !m.editing {
+		alerts = append(alerts, wrap(m.message)...)
+	}
+	if s.Reason != "" && safe(s.Reason) != m.wakeMessage {
+		alerts = append(alerts, wrap(safe(s.Reason))...)
+	}
+	if s.Full {
+		alerts = append(alerts, wrap("The list is full; forget one to add another")...)
+	}
+	title := "Computers"
+	if s.Network != "" {
+		title += " on " + safe(s.Network)
+	}
+	notes = append(notes, title)
+	if m.computersState != "loaded" {
+		return alerts, notes, []string{map[string]string{"loading": "Computers loading", "failed": "Computers unavailable; retrying"}[m.computersState]}, 0, 1
+	}
+	notes = append(notes, wrap("If this PC may be woken, its name is announced. Any device on the network can send the same packet.")...)
+	if len(s.Computers) == 0 {
+		rows, last = []string{"No computers remembered"}, 1
+	}
+	for _, c := range s.Computers {
+		mark := "  "
+		if c.ID == m.computer {
+			mark, first = "> ", len(rows)
+		}
+		state := map[string]string{"answers": "answers", "not-seen": "not seen"}[c.State]
+		if state == "" {
+			state = "unavailable now"
+		}
+		state = ": " + state
+		if c.Kept {
+			state += ", kept"
+		}
+		// A long name is cut, and never the state.
+		name := ansi.Truncate(safe(c.Name), max(1, m.width-ansi.StringWidth(mark+state)), "…")
+		rows = append(rows, mark+name+state)
+		if c.Wake != nil {
+			rows = append(rows, "  Wake: "+wakeText[c.Wake.Result])
+		}
+		if c.OtherAddress != "" {
+			rows = append(rows, "  New address; x forgets the old")
+		}
+		if c.ID == m.computer {
+			last = len(rows)
+		}
+	}
+	return alerts, notes, rows, first, last
 }
 
 // view returns the draft lines around the cursor and the cursor's cell.

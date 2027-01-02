@@ -1,6 +1,7 @@
 import { renderRules, node, button, field, type Draft } from "./rules.js";
 import { renderSettings } from "./settings.js";
 import { mountHistory, type Call } from "./history.js";
+import { mountWake } from "./wake.js";
 
 export function readDraft(value: { configuration: string; comparisons: Record<string, string>; configuration_revision: string }): Draft {
   const draft = JSON.parse(value.configuration) as Draft;
@@ -47,7 +48,7 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
 	let draft: Draft | undefined, configurationRevision = "", busy = false, stopped = false, id = 0, dirty = false;
   let t3Session = "", t3DraftInvalid = false, closeT3: (() => void) | undefined;
   const pending = new Set<AbortController>();
-  const call: (method: Parameters<Call>[0] | "ApplicationSetup" | "T3Setup", args?: unknown[]) => Promise<unknown> = async (method, args = []) => {
+  const call: (method: Parameters<Call>[0] | "ApplicationSetup" | "T3Setup" | "Computers", args?: unknown[]) => Promise<unknown> = async (method, args = []) => {
     if (stopped) throw Error("Closed");
     const controller = new AbortController(); pending.add(controller);
     const timeout = setTimeout(() => controller.abort(), 6000);
@@ -246,15 +247,17 @@ export function mountSetup(doc: Document, fetcher: (url: string, init: RequestIn
   });
   reload.addEventListener("click", () => void load());
   const history = mountHistory(doc, element("history-panel"), call, download);
+  const computers = mountWake(doc, element("computers-panel"), request => call("Computers", [request]));
   for (const tab of doc.querySelectorAll<HTMLButtonElement>("[data-view]")) {
     tab.addEventListener("click", () => {
       for (const other of doc.querySelectorAll<HTMLButtonElement>("[data-view]")) other.setAttribute("aria-pressed", String(other === tab));
       for (const panel of doc.querySelectorAll<HTMLElement>("[data-panel]")) panel.hidden = panel.dataset.panel !== tab.dataset.view;
       if (tab.dataset.view === "history") void history.refresh();
+      computers.show(tab.dataset.view === "computers");
     });
   }
   void load();
-  return { load, stop: () => { closeT3?.(); if (t3Session) void cancelT3().catch(() => {}); stopped = true; for (const request of pending) request.abort(); history.stop(); } };
+  return { load, stop: () => { closeT3?.(); if (t3Session) void cancelT3().catch(() => {}); stopped = true; for (const request of pending) request.abort(); history.stop(); computers.stop(); } };
 }
 
 if (typeof document !== "undefined" && location.origin === "http://wails.localhost") {

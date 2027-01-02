@@ -263,7 +263,7 @@ func StatusMiddleware(next http.Handler) http.Handler {
 					(call.Args.Name == statusMethodPrefix+"SetupRead" || call.Args.Name == statusMethodPrefix+"HistoryRead" || call.Args.Name == statusMethodPrefix+"HistoryClear") && len(call.Args.Values) == 0 ||
 					call.Args.Name == statusMethodPrefix+"SetupApply" && len(call.Args.Values) == 2 ||
 					call.Args.Name == statusMethodPrefix+"Startup" && len(call.Args.Values) == 1 ||
-					(call.Args.Name == statusMethodPrefix+"ApplicationSetup" || call.Args.Name == statusMethodPrefix+"T3Setup") && len(call.Args.Values) == 1) ||
+					(call.Args.Name == statusMethodPrefix+"ApplicationSetup" || call.Args.Name == statusMethodPrefix+"T3Setup" || call.Args.Name == statusMethodPrefix+"Computers") && len(call.Args.Values) == 1) ||
 				call.Args.Name != statusMethodPrefix+"SetupApply" && len(raw) > 4096 && !(call.Args.Name == statusMethodPrefix+"ApplicationSetup" && len(raw) <= 65536) {
 				http.Error(w, "Unavailable application operation", http.StatusForbidden)
 				return
@@ -291,10 +291,19 @@ func StatusMiddleware(next http.Handler) http.Handler {
 					return
 				}
 			}
+			if call.Args.Name == statusMethodPrefix+"Computers" {
+				var request model.WakeRequest
+				decoder := json.NewDecoder(bytes.NewReader(call.Args.Values[0]))
+				decoder.DisallowUnknownFields()
+				if decoder.Decode(&request) != nil || !request.Valid() {
+					http.Error(w, "Invalid computer request", http.StatusForbidden)
+					return
+				}
+			}
 			body, _ := json.Marshal(call)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
-		case "/", "/index.html", "/status.js", "/setup.js", "/rules.js", "/history.js", "/settings.js", "/styles.css", "/wails/runtime.js", "/wails/transport.js":
+		case "/", "/index.html", "/status.js", "/setup.js", "/rules.js", "/history.js", "/settings.js", "/wake.js", "/styles.css", "/wails/runtime.js", "/wails/transport.js":
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				http.Error(w, "Read-only asset", http.StatusMethodNotAllowed)
 				return

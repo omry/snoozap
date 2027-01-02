@@ -696,6 +696,51 @@ func TestApplicationSetupTestAndCancelAreObservational(t *testing.T) {
 	}
 }
 
+const setupComputer = "ABCDEFGHIJKLMNOPQRSTUVWXY2"
+
+// Wake shows one computer, which has a result only after a send.
+func (s setupApplicationService) Wake(ctx context.Context, request model.WakeRequest) (model.WakeStatus, error) {
+	c := model.WakeComputer{ID: setupComputer, Name: "FIXTURE", State: "not-seen"}
+	if request.Action == "send" {
+		c.Wake = &model.WakeResult{Result: model.WakeSent}
+	}
+	return model.WakeStatus{Network: "Home", Enabled: true, Computers: []model.WakeComputer{c}}, ctx.Err()
+}
+
+type blockingComputers struct {
+	model.Service
+	entered chan struct{}
+}
+
+func (s blockingComputers) Wake(ctx context.Context, _ model.WakeRequest) (model.WakeStatus, error) {
+	close(s.entered)
+	<-ctx.Done()
+	return model.WakeStatus{}, errors.New("SECRET")
+}
+
+func TestComputersListDoesNotBlockModesAndEndsWithTheWindow(t *testing.T) {
+	service := blockingComputers{engine.New(context.Background(), &trayPower{}, nil, ""), make(chan struct{})}
+	controller := desktop.NewController(context.Background(), service, func(desktop.State) {})
+	t.Cleanup(func() { controller.Close() })
+	bridge, done := desktop.NewStatusBridge(controller), make(chan error, 1)
+	go func() { _, err := bridge.Computers(model.WakeRequest{Action: "list"}); done <- err }()
+	<-service.entered
+	if _, err := bridge.Mode(model.Awake, "1h"); err != nil {
+		t.Fatal("a slow list refused a mode", err)
+	}
+	if err := controller.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || strings.Contains(err.Error(), "SECRET") {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the list stayed after the window closed")
+	}
+}
+
 type blockingApplicationSetup struct {
 	model.Service
 	entered chan struct{}
@@ -1237,7 +1282,7 @@ func TestSetupStartupGuardRejectsUnboundedOrInvalidActions(t *testing.T) {
 }
 
 func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
-	for _, method := range []string{"SetupRead", "SetupApply", "HistoryRead", "HistoryClear", "ApplicationSetup", "T3Setup", "Startup"} {
+	for _, method := range []string{"SetupRead", "SetupApply", "HistoryRead", "HistoryClear", "ApplicationSetup", "T3Setup", "Startup", "Computers"} {
 		for _, origin := range []string{"http://wails.localhost", "null", "http://localhost", "https://evil.test"} {
 			for _, arityOK := range []bool{true, false} {
 				args := []any{}
@@ -1252,6 +1297,9 @@ func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
 				}
 				if method == "Startup" {
 					args = append(args, "read")
+				}
+				if method == "Computers" {
+					args = append(args, model.WakeRequest{Action: "send", ID: setupComputer})
 				}
 				if !arityOK {
 					args = append(args, "extra")
@@ -1282,7 +1330,17 @@ func TestSetupGuardBindsOnlyExactMaintenanceOperations(t *testing.T) {
 			t.Fatal(raw, out.Code)
 		}
 	}
-	for _, path := range []string{"/setup.js", "/rules.js", "/settings.js", "/history.js"} {
+	for _, raw := range []string{`{}`, `{"action":"send"}`, `{"action":"send","id":"02-00-5e-10-00-01"}`, `{"action":"send","id":"` + setupComputer + `","address":"02-00-5e-10-00-01"}`, `{"action":"list","port":9}`} {
+		h := desktop.StatusMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("invalid computer request dispatched", raw) }))
+		r := httptest.NewRequest("POST", "http://wails.localhost/wails/runtime", strings.NewReader(statusCall("Computers", json.RawMessage(raw))))
+		r.Header.Set("Origin", "http://wails.localhost")
+		r.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		if h.ServeHTTP(out, r); out.Code != http.StatusForbidden {
+			t.Error(raw, out.Code)
+		}
+	}
+	for _, path := range []string{"/setup.js", "/rules.js", "/settings.js", "/history.js", "/wake.js"} {
 		out := httptest.NewRecorder()
 		desktop.StatusMiddleware(frontend.Handler()).ServeHTTP(out, httptest.NewRequest("GET", "http://wails.localhost"+path, nil))
 		if out.Code != 200 || !strings.Contains(out.Header().Get("Content-Type"), "javascript") {
@@ -1313,7 +1371,22 @@ func TestNativeSetupBundledRulesSettingsHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSetupWebviewFixtureChild$", "-test.v", "-test.timeout=35s")
-	cmd.Env = append(os.Environ(), "SNOOZAP_SETUP_FIXTURE=1", "SNOOZAP_SETUP_FIXTURE_DATA="+t.TempDir())
+	data, err := os.MkdirTemp("", "snoozap-setup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The browser processes keep their files open for a moment after the window closed.
+	t.Cleanup(func() {
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			if err := os.RemoveAll(data); err == nil {
+				return
+			} else if time.Now().After(end) {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	cmd.Env = append(os.Environ(), "SNOOZAP_SETUP_FIXTURE=1", "SNOOZAP_SETUP_FIXTURE_DATA="+data)
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("SETUP_NATIVE_PASSED")) {
 		t.Fatalf("native maintenance UI: %v\n%s", err, out)
@@ -1537,7 +1610,8 @@ func TestSetupWebviewFixtureChild(t *testing.T) {
 
 const setupNativeDriver = `
 (async()=>{
-const wait=async(test)=>{for(let i=0;i<150;i++){if(test())return;await new Promise(r=>setTimeout(r,40))}throw Error('UI wait failed')};
+// A hidden window runs timers once a second, so the limit is a time and not a count.
+const wait=async(test)=>{for(const end=Date.now()+6000;Date.now()<end;){if(test())return;await new Promise(r=>setTimeout(r,40))}throw Error('wait '+String(test).replace(/^.*?=>/,''))};
 const call=async(name,args=[],id='native-setup')=>{const r=await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':id,methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.'+name,args}})});if(!r.ok)throw Error('binding '+r.status);return r.json()};
 const doc=document;await wait(()=>!doc.getElementById('save-configuration').disabled);
 await wait(()=>window.wails?.Call?.ByName);
@@ -1555,10 +1629,15 @@ monitor.checked=false;monitor.dispatchEvent(new Event('input'));doc.getElementBy
 const after=await call('Read');if(after.State.Snapshot.mode!=='awake'||after.State.Snapshot.deadline!==before.State.Snapshot.deadline||after.State.Snapshot.monitoring)throw Error('config/timer mismatch');
 doc.querySelector('[data-view="rules"]').click();control.value='';control.dispatchEvent(new Event('input'));doc.getElementById('save-configuration').click();await wait(()=>doc.getElementById('setup-message').textContent.includes('not confirmed'));
 if((await call('Read')).State.Snapshot.deadline!==before.State.Snapshot.deadline||control.value!=='')throw Error('reject changed timer/draft');
-doc.querySelector('[data-view="history"]').click();await wait(()=>doc.querySelectorAll('#history-panel tbody tr').length>0);
+// This window is hidden, so the page must not ask. Then act as a shown window.
+const computers=doc.getElementById('computers-panel');doc.querySelector('[data-view="computers"]').click();await new Promise(r=>setTimeout(r,1500));
+if(!doc.hidden||computers.querySelector('li'))throw Error('hidden page asked');
+Object.defineProperty(doc,'hidden',{configurable:true,get:()=>false});doc.querySelector('[data-view="history"]').click();doc.querySelector('[data-view="computers"]').click();await wait(()=>doc.querySelector('#computers-panel li')?.textContent.includes('FIXTURENot seen.'));
+doc.querySelector('button[aria-label="Wake FIXTURE"]').click();await wait(()=>doc.querySelector('#computers-panel [role="status"]').textContent.startsWith('FIXTURE: Packets sent.'));delete doc.hidden;
+doc.querySelector('[data-view="history"]').click();const exporting=[...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Export history');await wait(()=>doc.querySelectorAll('#history-panel tbody tr').length>0&&!exporting.disabled);
 let exported,downloaded=false;const original=URL.createObjectURL;URL.createObjectURL=blob=>{exported=blob;return original.call(URL,blob)};
 const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){const event=new MouseEvent('click',{bubbles:true,cancelable:true});this.dispatchEvent(event);downloaded=this.download==='snoozap-history.json'&&this.href.startsWith('blob:')&&!event.defaultPrevented};
-[...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Export history').click();await wait(()=>downloaded);
+exporting.click();await wait(()=>downloaded);
 HTMLAnchorElement.prototype.click=click;const data=await exported.text();if(data.includes('opaque-ref')||data.includes('127.0.0.1')||data.includes('/private')||!JSON.parse(data).records.length)throw Error('unsafe export');
 [...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Clear history').click();await wait(()=>doc.querySelector('#history-panel [role="status"]').textContent==='0 records after clear.');
 if((await call('Read')).State.Snapshot.deadline!==before.State.Snapshot.deadline)throw Error('history changed timer');

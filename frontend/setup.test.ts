@@ -420,3 +420,11 @@ test("the default export creates one local JSON download despite the document na
   assert.equal(blobs.length, 1); assert.equal(blobs[0].type, "application/json"); assert.equal(doc.querySelector("a"), null);
   timers.forEach(callback => callback()); assert.deepEqual(revoked, ["blob:http://wails.localhost/export"]);
 });
+test("the Computers tab asks only while it is the shown view and ends with the window", async t => {
+  const f = fixture(t, async name => name === "SetupRead" ? documentValue() : name === "Computers" ? { network: "Home", enabled: true, computers: [] } : {}); await f.ui.load(); await tick();
+  const asked = () => f.calls.filter(call => call.name === "Computers"), open = view => f.doc.querySelector(`[data-view="${view}"]`).click();
+  assert.equal(asked().length, 0); open("computers"); await tick(); await tick();
+  assert.deepEqual(asked().map(call => call.args), [[{ action: "list" }]]); assert.match(f.doc.getElementById("computers-panel").textContent, /No computers remembered/); assert.equal(f.doc.getElementById("computers-panel").hidden, false);
+  open("settings"); await tick(); assert.equal(f.doc.getElementById("computers-panel").hidden, true); open("computers"); await tick(); await tick(); assert.equal(asked().length, 2);
+  f.ui.stop(); f.doc.dispatchEvent(new f.dom.window.Event("visibilitychange")); await tick(); assert.equal(asked().length, 2);
+});
