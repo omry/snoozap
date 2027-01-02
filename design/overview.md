@@ -81,6 +81,7 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ✅ Done | `snoozap/10.2.2` | Computers page in the desktop window and the terminal | 300–450 | 300–500 |
 | — Removed | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
 | ✅ Done | `snoozap/20` | Attached desktop app never commands a replacement owner | 40–150 | 80–250 |
+| ⏳ Pending | `snoozap/21` | Readable desktop window in the approved design | 480–800 | 170–400 |
 | ↪ Replaced | `snoozap/12` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
 | ⏳ Pending | `snoozap/12.1` | Partly done: package, guides, WebView2 message, full run and physical checks are missing | 300–550 | 700–1,100 |
 | ⏳ Pending | `snoozap/13` | Mac hardware investigation and owner decision | 0–0 | 0–0 |
@@ -93,5 +94,5 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ⏳ Pending | `snoozap/17.1` | Linux inhibitors, credentials and desktop integration | 700–1,150 | 650–1,050 |
 | ↪ Replaced | `snoozap/18` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
 | ⏳ Pending | `snoozap/18.1` | Linux release and full-project acceptance | 250–500 | 650–1,100 |
-| | **Project total** | Current slices; replaced parents excluded. | **11,998–18,740** | **14,829–23,430** |
+| | **Project total** | Current slices; replaced parents excluded. | **12,478–19,540** | **14,999–23,830** |
 <!-- awd:slice-table:end -->

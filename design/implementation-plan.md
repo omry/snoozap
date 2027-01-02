@@ -1,7 +1,7 @@
 ---
 plan_key: snoozap
 slice_convention: hierarchical-v1
-slice_inventory: {"executable": false, "path": "slices.json", "sha256": "051f308a0672895b38d912fb5942dacc20465fe7da0f59bb000e97dfbb10a38c"}
+slice_inventory: {"executable": false, "path": "slices.json", "sha256": "4ce698c411e7e6e5c3e5f81a339cdee31c5a42ea776b64399eacd09ad1acf1fe"}
 ---
 # SnooZap implementation plan
 
@@ -405,7 +405,8 @@ belongs to the system browser; no credential entry inside the embedded window.
 A Test check is observational, does not enable a rule or acquire a hold and cannot
 become a second background scheduler. Setup must preserve current manual mode
 and timer. Editing rules uses the exact approved ALL/ANY/NOT grammar. First
-launch has no implicit rule and manual control remains visible throughout setup.
+launch has no implicit rule. Manual control needs no setup: the window opens on its
+Status page, which has the modes and the timer, and the tray menu has them too.
 
 Desktop setup is delivered in two independently testable leaves under replaced
 slice 8.2. Slice 8.2.1 owns native/WSL application selection and the shared bounded
@@ -463,6 +464,41 @@ must be complete before the Windows release. Slices 9.1.1–9.1.3 do not resolve
 This is a release gate: do not accept slice 12.1 or call Windows delivered until a
 reviewed slice has added this check to the desktop app. Slice 20 adds it, and slice
 12.1 depends on slice 20.
+
+Slice 21 gives the desktop window its final look. On 2027-01-02 the owner saw the
+delivered window, found it ugly and crowded, and approved a clickable example with five
+pages. The page order then follows the selected UX design, which the delivered window did
+not: Status is the first page, the page buttons are at the top, and setup is not on the
+Status page. Two parts of the UX design change by the approved example: the control that
+turns rule checks on or off stays on Settings, and the results of the checks are on Rules
+and History instead of a list on Status. The names and the chat count in the example are
+samples. A T3 rule shows only its state, and a web rule reads as its address and
+comparison, because the configuration has no other name. The History sentences are samples
+too: a line states only what its record contains, without a duration or a cause that the
+record does not have. The reported limitations stay reachable on Status. The rules of this
+design are:
+
+- One line for each rule, as a sentence that is made from its checks. The editor of a rule
+  opens below its line. A rule that has one check and no condition group owns this check
+  if no other rule uses it: the check is edited and deleted with the rule. All other checks
+  have their own group at the end and stay when a rule is deleted.
+- The result of a rule comes from the status snapshot that the window already polls. There
+  is no second poll. A new rule, or a rule whose checks were changed, shows no result before
+  it is saved. Unknown, retained and startup results have their own group, never the group of
+  inactive rules. No result is shown while the window holds an older configuration.
+- An automatic hold names its rules in the same words when each of them is confirmed active
+  and saved in the loaded configuration. Retained and startup holds keep their own text.
+  A manual choice uses the words of the approved example. Allow sleep also keeps the
+  explanation that it does not put the computer to sleep now. Other reasons stay as the
+  owner process wrote them.
+- Save and Discard stay hidden until there is something to save or to repair. The status
+  snapshot has the configuration revision. When it differs from the loaded one, the window
+  loads the configuration again, but never over unsaved changes or an open setup.
+- Status changes stay spoken. Results that change in the list are not spoken one by one.
+
+Slice 21 comes after slice 20 and before the merge of the Windows work. The inventory does
+not list it as a dependency of slice 12.1, because issued intent is not rewritten. Do not
+accept slice 12.1 before slice 21 is complete: its journeys use this window.
 
 ## Waking other SnooZap computers
 
@@ -641,7 +677,7 @@ instructions count as production lines under the existing estimate convention.
 | Requirement 8: wake of remembered SnooZap computers, truthful results and no network server | 10.1/10.2.1/10.2.2 own finding, memory, wake and its controls; 12.1/16.1/18.1 verify actual target wake and the absence of a listening socket |
 | Prose: battery limits, startup/reset, display/locking | 2/3 own common/Windows behavior; 14.1/15/17.1 own native additions; complete platform slices verify actual outcomes |
 | Prose: portability, safe credentials/config, diagnostics, startup | 1/3/4/8 own shared/Windows behavior; 12.1/14.1/16.1/17.1/18.1 port/package/verify |
-| Selected UX and unconditional timed controls | 2 owns semantics; 7/8/9 implement selected native/text flows; 12.1 verifies keyboard, scaling, state and release |
+| Selected UX and unconditional timed controls | 2 owns semantics; 7/8/9/21 implement selected native/text flows; 12.1 verifies keyboard, scaling, state and release |
 
 Five integrated acceptance journeys follow the HLD: unattended local native/WSL
 T3 work to settled idle; unreadable active source with retain/release/recovery;
@@ -663,7 +699,7 @@ dependencies and disposable probes. Do not use added-plus-removed edit churn.
 Shared foundations/tests are counted once in their owning Windows prerequisite.
 Every canonical slice has separate inclusive production/test line ranges.
 
-Project envelope: **11,998–18,740 production lines** and **14,829–23,430 test
+Project envelope: **12,478–19,540 production lines** and **14,999–23,830 test
 lines**. This includes a conditional Mac closed-lid envelope of 800–1,600 production
 and 900–1,800 test lines, not a chosen mechanism or a ready implementation task.
 The design investigation counts zero shipped/test code because it delivers
@@ -671,7 +707,7 @@ planning evidence. Estimates have greenfield and native/hardware uncertainty;
 real evidence can require an affected reviewed replan. There is no agreed global
 slice cap, time estimate or new accounting mechanism.
 
-Windows slices 1–12.1 and the intervening slices 19 and 20 are authorized for delivery
+Windows slices 1–12.1 and the intervening slices 19, 20 and 21 are authorized for delivery
 under the retained campaign,
 subject to their explicit engineering, current review and physical acceptance
 prerequisites. Slice 8.4 is replaced by 8.4.1, which retains its complete stale-save behavior and line envelope and explicitly owns the frontend save-revision regression. The original 8.4 intent and published source remain history. Slice 8.4.1 is the required follow-up to 8.1 and owns the shared revision fields needed to reject stale desktop configuration saves before application/T3 setup in 8.2.1 and 8.2.2 proceeds. Existing source may be reused only after current admission and enrollment; its earlier publication does not establish campaign acceptance or a historical pre-work check. This authority does not permit merge or release.
