@@ -1473,6 +1473,57 @@
       }
     },
     {
+      "id": "snoozap/21",
+      "parent": null,
+      "state": "planned",
+      "role": "implementation",
+      "intent": {
+        "title": "[snoozap/21] Make the desktop window readable",
+        "responsibility": "Give the desktop window the design that the owner approved on 2027-01-02: five pages with the page buttons at the top and Status first, one clear state with its reason, the three modes and the timer choices without scrolling, and a light and a dark look. Rules are readable sentences, one line for each rule, grouped by their current result, with their editors closed until the user opens them. Save and Discard appear only when there is something to save or to repair. History, Computers and Settings use the same lines and plain words. The window gets its own icon. Every existing control, editor, check, draft, revision and bridge operation stays; no new operation, setting or saved field is added.",
+        "paths": [
+          "frontend/index.html",
+          "frontend/styles.css",
+          "frontend/status.ts",
+          "frontend/status.test.ts",
+          "frontend/setup.ts",
+          "frontend/setup.test.ts",
+          "frontend/rules.ts",
+          "frontend/rules.test.ts",
+          "frontend/history.ts",
+          "frontend/history.test.ts",
+          "frontend/settings.ts",
+          "frontend/settings.test.ts",
+          "frontend/wake.ts",
+          "frontend/wake.test.ts",
+          "internal/desktop/app.go",
+          "internal/desktop/tray.go",
+          "tests/windows/setup_test.go",
+          "tests/windows/tray_test.go"
+        ],
+        "dependencies": [
+          "snoozap/20"
+        ],
+        "acceptance": [
+          "The Status page shows the state, its reason, the three modes and the timer choices first and without scrolling at the default window size. The selected mode, the observed activity and the accepted request stay separate and truthful.",
+          "Each rule is one readable line with its current result from the owner. A result is shown only for the saved checks of a rule and for the loaded configuration. Active rules come first, rules without a confirmed result are not listed as inactive, and rules that are turned off come last. No line moves while the user works in the list, and a list of many rules scrolls without moving the page buttons.",
+          "Every setting, check, rule condition and setup step that the window offered before can still be reached and saved. A new web or power rule brings its own check. Deleting a rule that has one check and no condition group also deletes that check if no other rule uses it.",
+          "Save and Discard are visible whenever there are unsaved changes or a failed load or cleanup, and hidden otherwise. When another program changes the configuration, the window loads it, but never over unsaved changes or an open setup.",
+          "Keyboard use, accessible names, spoken status changes, high contrast, and small windows keep working. The tray action Custom opens the timer entry on the Status page with the focus in it."
+        ]
+      },
+      "display": {
+        "summary": "Readable desktop window in the approved design",
+        "production": [
+          480,
+          800
+        ],
+        "tests": [
+          170,
+          400
+        ]
+      }
+    },
+    {
       "id": "snoozap/12",
       "parent": null,
       "state": "replaced",
