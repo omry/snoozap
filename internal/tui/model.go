@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -19,6 +20,7 @@ const (
 	statusPage = iota
 	probesPage
 	historyPage
+	computersPage
 	pageCount
 )
 
@@ -47,6 +49,13 @@ type screen struct {
 	config                           draft
 	history                          []history.Record
 	historyState                     string // loading, failed or loaded; no other reply changes it
+	computers                        model.WakeStatus
+	computersState                   string // loading, failed or loaded
+	computer                         string // the ID of the selected one
+	turn                             int    // the latest request for the computers; other replies are old
+	asking                           bool   // a list is on its way
+	waking                           bool   // a change of the computers waits for its reply
+	wakeMessage                      string // the last change of the computers
 	err                              error
 }
 type sizeCheck struct{ width, height int }
@@ -117,6 +126,25 @@ func (m screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.err == nil && v.value.SchemaVersion == 1 {
 			m.history, m.historyState = v.value.Records, "loaded"
 		}
+	case wakeReply:
+		if v.list {
+			m.asking = false
+		}
+		if m.page != computersPage {
+			break
+		}
+		if v.turn == m.turn {
+			m.listed(v)
+			return m, m.repeat()
+		}
+		if v.list && !m.waking { // it held back the list of this page
+			return m.askVisible()
+		}
+	case wakeTick:
+		if int(v) != m.turn || m.page != computersPage {
+			break
+		}
+		return m.askVisible()
 	case configReply:
 		m.busy = false
 		m.loaded(v)
@@ -146,6 +174,11 @@ func (m screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.config.state != "" {
 			return m.editConfig(key, v.Key().Text)
 		}
+		if m.page == computersPage {
+			if next, cmd, used := m.computersKey(key); used {
+				return next, cmd
+			}
+		}
 		switch key {
 		case "q":
 			return m.exit(nil)
@@ -162,14 +195,19 @@ func (m screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.page, m.offset = probesPage, 0
 		case "h":
 			return m.loadHistory()
+		case "o":
+			return m.openComputers()
 		case "c":
 			if !m.busy {
 				m.busy, m.message, m.config = true, "", draft{state: "loading"}
 				return m, m.loadConfig
 			}
 		case "tab":
-			if m.page+1 == historyPage {
+			switch m.page + 1 {
+			case historyPage:
 				return m.loadHistory()
+			case computersPage:
+				return m.openComputers()
 			}
 			m.page, m.offset = (m.page+1)%pageCount, 0
 		case "w", "t", "a", "s":
@@ -359,6 +397,9 @@ func (m *screen) saved(v saveReply) {
 
 func (m screen) change(c model.Command) (tea.Model, tea.Cmd) {
 	m.busy, m.message = true, "Change pending"
+	if !m.waking {
+		m.wakeMessage = ""
+	}
 	return m, m.command(c, false)
 }
 
@@ -376,6 +417,104 @@ func (m screen) loadHistory() (tea.Model, tea.Cmd) {
 	}
 }
 
+// openComputers is the only way to enter the page. It never shows an old list.
+func (m screen) openComputers() (tea.Model, tea.Cmd) {
+	m.page, m.offset, m.waking, m.wakeMessage = computersPage, 0, false, ""
+	m.computers, m.computersState = model.WakeStatus{}, "loading"
+	return m.askList()
+}
+
+// A new turn makes every earlier request and its repetition old, so one list
+// at most repeats. The owner serves few connections, so no second list starts
+// while one is on its way: the old reply starts the new list.
+func (m screen) askList() (tea.Model, tea.Cmd) {
+	m.turn++
+	if m.asking {
+		return m, nil
+	}
+	m.asking = true
+	return m, m.wake(model.WakeRequest{Action: "list"})
+}
+
+// askVisible only repeats its timer while an editor or a small window hides the page.
+func (m screen) askVisible() (tea.Model, tea.Cmd) {
+	if m.config.state != "" || !m.normalSize() {
+		return m, m.repeat()
+	}
+	return m.askList()
+}
+func (m screen) repeat() tea.Cmd {
+	turn := m.turn
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return wakeTick(turn) })
+}
+func (m *screen) listed(v wakeReply) {
+	changed := m.waking
+	m.waking = false
+	if v.err != nil {
+		m.computers, m.computersState = model.WakeStatus{}, "failed"
+		if changed {
+			m.wakeMessage = "Not confirmed; check the list"
+		}
+		return
+	}
+	m.computers, m.computersState = v.value, "loaded"
+	if changed {
+		m.wakeMessage = safe(v.value.Failure)
+	}
+	// A computer remembered on two networks is one row, with the state on this network.
+	m.computers.Computers = nil
+	for _, c := range v.value.Computers {
+		i := slices.IndexFunc(m.computers.Computers, func(o model.WakeComputer) bool { return o.ID == c.ID })
+		if i < 0 {
+			m.computers.Computers = append(m.computers.Computers, c)
+		} else if m.computers.Computers[i].State == "unavailable" {
+			m.computers.Computers[i] = c
+		}
+	}
+	if m.selected() < 0 && len(v.value.Computers) > 0 {
+		m.computer = v.value.Computers[0].ID
+	}
+}
+func (m screen) selected() int {
+	return slices.IndexFunc(m.computers.Computers, func(c model.WakeComputer) bool { return c.ID == m.computer })
+}
+
+// computersKey handles the keys that have their own meaning on the page.
+func (m screen) computersKey(key string) (tea.Model, tea.Cmd, bool) {
+	onOff := map[bool]string{true: "-off", false: "-on"}
+	i, r := m.selected(), model.WakeRequest{}
+	switch key {
+	case "up", "k", "down", "j":
+		step := 1
+		if key == "up" || key == "k" {
+			step = -1
+		}
+		if i >= 0 {
+			m.computer = m.computers.Computers[max(0, min(len(m.computers.Computers)-1, i+step))].ID
+		}
+		return m, nil, true
+	case "enter", "e", "x":
+		r.Action = map[string]string{"enter": "send", "e": "keep", "x": "forget"}[key]
+		if i >= 0 {
+			r.ID = m.computer
+		}
+	case "n":
+		r.Action = "network" + onOff[m.computers.Enabled]
+	case "m":
+		r.Action = "allow" + onOff[m.computers.Allowed]
+	default:
+		return m, nil, false
+	}
+	if m.waking || m.computersState != "loaded" || !r.Valid() {
+		return m, nil, true
+	}
+	m.waking, m.wakeMessage = true, "Change pending"
+	if !m.busy { // an older result must not look like the result of this change
+		m.message = ""
+	}
+	m.turn++
+	return m, m.wake(r), true
+}
 func (m screen) normalSize() bool { return m.width >= 32 && m.height >= 10 }
 
 func (m *screen) resize(width, height int) {

@@ -289,6 +289,13 @@ type saveReply struct {
 	snapshot model.Snapshot
 	err      error
 }
+type wakeReply struct {
+	turn  int
+	list  bool // and not a change
+	value model.WakeStatus
+	err   error
+}
+type wakeTick int
 type stream struct {
 	updates <-chan model.Snapshot
 	err     error
@@ -344,6 +351,19 @@ func (m screen) save(cfg config.Config, revision string) tea.Cmd {
 	return func() tea.Msg {
 		r := m.command(model.Command{Operation: "config", Configuration: &cfg, ConfigurationRevision: &revision}, false)().(reply)
 		return saveReply{r.snapshot, r.err}
+	}
+}
+func (m screen) wake(r model.WakeRequest) tea.Cmd {
+	turn := m.turn
+	return func() tea.Msg {
+		control, ok := m.service.(model.WakeControl)
+		if !ok {
+			return wakeReply{turn: turn, list: r.Action == "list", err: model.ErrUnavailable}
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+		defer cancel()
+		value, err := control.Wake(ctx, r)
+		return wakeReply{turn, r.Action == "list", value, err}
 	}
 }
 func (m screen) command(cmd model.Command, refresh bool) tea.Cmd {

@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-//go:embed index.html styles.css dist/status.js dist/setup.js dist/rules.js dist/history.js dist/settings.js
+//go:embed index.html styles.css dist/status.js dist/setup.js dist/rules.js dist/history.js dist/settings.js dist/wake.js
 var assets embed.FS
 
 func Handler() http.Handler {
@@ -20,7 +20,7 @@ func Handler() http.Handler {
 			path, contentType = "styles.css", "text/css; charset=utf-8"
 		case "/status.js":
 			path, contentType = "dist/status.js", "text/javascript; charset=utf-8"
-		case "/setup.js", "/rules.js", "/history.js", "/settings.js":
+		case "/setup.js", "/rules.js", "/history.js", "/settings.js", "/wake.js":
 			path, contentType = "dist"+r.URL.Path, "text/javascript; charset=utf-8"
 		default:
 			http.NotFound(w, r)
