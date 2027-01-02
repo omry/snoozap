@@ -3,9 +3,9 @@ import { button, field, node, type Draft } from "./rules.js";
 type StartupRuntime = { Call: { ByName(method: string, action: string): Promise<unknown> } };
 
 function mountStartup(doc: Document, root: HTMLElement) {
-  const section = node(doc, "section"), message = node(doc, "p", "Checking startup registration…");
+  const section = node(doc, "section"), message = node(doc, "p", "Checking startup registration…"), more = node(doc, "div");
+  const wrap = node(doc, "label", "Start when I sign in"), box = node(doc, "input"); box.type = "checkbox"; wrap.append(box);
   message.setAttribute("role", "status");
-  section.append(node(doc, "h3", "Start at sign-in"), node(doc, "p", "Optional, for your Windows account only. Changes apply immediately and do not change unsaved settings, rules or your manual timer."));
   let busy = false, enabled: boolean | undefined, registered: boolean | undefined;
   let otherLocation = false, ineligible = false, approval: string | undefined;
   const current = () => root.contains(section) && section.isConnected;
@@ -14,7 +14,14 @@ function mountStartup(doc: Document, root: HTMLElement) {
     enable.disabled = busy || ineligible || approvalBlocksEnable || enabled !== false && !otherLocation;
     disable.disabled = busy || registered !== true;
     refresh.disabled = busy;
+    // The switch covers the ordinary case. Any other state also shows its text and the separate actions.
+    const ordinary = enabled !== undefined && !otherLocation && !ineligible && !approvalBlocksEnable;
+    box.checked = enabled === true; box.indeterminate = enabled === undefined;
+    box.setAttribute("aria-disabled", String((enabled ? disable : enable).disabled));
+    more.hidden = ordinary || busy; message.className = ordinary ? "spoken" : "note"; more.className = "note";
   };
+  // The switch shows only the confirmed state, never a wish. The browser first restores the box, then the action draws it.
+  box.addEventListener("click", event => { event.preventDefault(); queueMicrotask(() => (enabled ? disable : enable).click()); });
   const run = async (action: "read" | "enable" | "disable") => {
     if (busy || !current()) return;
     busy = true; render();
@@ -67,18 +74,23 @@ function mountStartup(doc: Document, root: HTMLElement) {
   const enable = button(doc, "Enable at sign-in", () => void run("enable"));
   const disable = button(doc, "Disable at sign-in", () => void run("disable"));
   const refresh = button(doc, "Refresh startup", () => void run("read"));
-  section.append(enable, disable, refresh, message); root.append(section);
-  void run("read");
+  more.append(enable, disable, refresh); section.append(wrap, message, more); root.append(section); render();
+  const read = () => void run("read"); read();
+  return read;
 }
 
 export function renderSettings(doc: Document, root: HTMLElement, draft: Draft, changed: () => void) {
-  root.replaceChildren(node(doc, "h2", "Settings"));
+  root.replaceChildren(node(doc, "h2", "Settings"), node(doc, "h3", "General"));
   const settings = draft.settings, battery = settings.battery;
-  field(doc, root, "Monitor rules", settings.monitoring, value => { settings.monitoring = value === "true"; changed(); });
-  root.append(node(doc, "p", "Monitoring off stops rule checks. Manual Stay awake still works. Allow sleep releases protection but continues observing rules when monitoring is on."));
-  field(doc, root, "Prevent sleep only on AC power", battery.ac_only, value => { battery.ac_only = value === "true"; changed(); });
-  field(doc, root, "Battery floor (%)", battery.floor_percent, value => { battery.floor_percent = Number(value); changed(); });
-  field(doc, root, "Battery resume (%)", battery.resume_percent, value => { battery.resume_percent = Number(value); changed(); });
-  root.append(node(doc, "p", "The floor must be above 0 and below resume. Resume must be at most 100. Battery policy can suppress both automatic and manual protection; selected mode and timer remain unchanged."));
-  mountStartup(doc, root);
+  const note = (text: string) => { const value = node(doc, "p", text); value.className = "note"; root.append(value); };
+  const readStartup = mountStartup(doc, root);
+  note("This applies immediately. It does not need Save.");
+  field(doc, root, "Check rules", settings.monitoring, value => { settings.monitoring = value === "true"; changed(); });
+  note("When this is off, SnooZap checks no rules. Stay awake still works.");
+  root.append(node(doc, "h3", "Battery"));
+  field(doc, root, "Keep awake only when plugged in", battery.ac_only, value => { battery.ac_only = value === "true"; changed(); });
+  field(doc, root, "Stop keeping awake at (%)", battery.floor_percent, value => { battery.floor_percent = Number(value); changed(); });
+  field(doc, root, "Start again at (%)", battery.resume_percent, value => { battery.resume_percent = Number(value); changed(); });
+  note("Use values above 0 and at most 100. The second value must be higher than the first. These limits also apply to Stay awake. They do not change the selected mode or its timer.");
+  return readStartup; // Windows can change the startup state at any time
 }

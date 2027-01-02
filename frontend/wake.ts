@@ -18,7 +18,8 @@ const unconfirmed = "Change not confirmed. Check the list before trying again.";
 
 export function mountWake(doc: Document, root: HTMLElement, ask: Ask) {
   const message = node(doc, "p"), reason = node(doc, "p"), list = node(doc, "ul"), title = node(doc, "h2", "Computers");
-  message.setAttribute("role", "status"); title.tabIndex = -1; list.className = "computers";
+  const note = node(doc, "p", "SnooZap wakes another sleeping computer only when you ask. If you allow other computers to wake this one, its name is announced on the network. Any device on the network can send the same packet.");
+  message.setAttribute("role", "status"); message.className = reason.className = note.className = "note"; title.tabIndex = -1; list.className = "computers";
   const rows = new Map<string, { item: HTMLElement; name: HTMLElement; detail: HTMLElement; controls: HTMLButtonElement[] }>();
   let status: Status | undefined, shown = false, stopped = false, changing = false, asking = false, turn = 0, watched = "", announced = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -80,6 +81,7 @@ export function mountWake(doc: Document, root: HTMLElement, ask: Ask) {
       let shownRow = rows.get(computer.id);
       if (!shownRow) { shownRow = row(computer); rows.set(computer.id, shownRow); list.append(shownRow.item); }
       const result = resultText(computer);
+      shownRow.item.className = computer.state === "answers" ? "live" : "";
       text(shownRow.name, computer.name);
       text(shownRow.detail, [`${states[computer.state] ?? "Unavailable now"}${computer.kept ? ", kept" : ""}.`, result && `Last wake: ${result}`, computer.other_address && "It announces another network address. Forget it to accept the new one."].filter(Boolean).join(" "));
       shownRow.controls.forEach(control => control.setAttribute("aria-label", `${control.textContent} ${computer.name}`));
@@ -89,8 +91,7 @@ export function mountWake(doc: Document, root: HTMLElement, ask: Ask) {
   }
   const visibility = () => { turn++; clearTimeout(timer); if (changing) { message.textContent = unconfirmed; pending(false); } if (active()) void request("list"); };
   doc.addEventListener("visibilitychange", visibility);
-  root.replaceChildren(title, node(doc, "p", "SnooZap wakes another sleeping computer only when you ask. If you allow other computers to wake this one, its name is announced on the network. Any device on the network can send the same packet."),
-    network.wrap, allowed.wrap, reason, message, list);
+  root.replaceChildren(title, reason, message, list, node(doc, "h3", "This computer"), network.wrap, allowed.wrap, note);
   return {
     show: (on: boolean) => { if (on !== shown) { shown = on; status = undefined; draw(); pending(changing); if (on) text(reason, "Computers loading."); visibility(); message.textContent = watched = ""; } },
     stop: () => { stopped = true; turn++; clearTimeout(timer); doc.removeEventListener("visibilitychange", visibility); },
