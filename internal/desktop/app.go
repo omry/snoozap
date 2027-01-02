@@ -21,6 +21,7 @@ import (
 	"github.com/omry/snoozap/frontend"
 	"github.com/omry/snoozap/internal/app"
 	"github.com/omry/snoozap/internal/config"
+	"github.com/omry/snoozap/internal/history"
 	"github.com/omry/snoozap/internal/ipc"
 	"github.com/omry/snoozap/internal/model"
 	"github.com/omry/snoozap/internal/platform/windows"
@@ -34,6 +35,72 @@ type State struct {
 	Connected bool
 	Pending   bool
 	Message   string
+	// Attachment counts explicit attaches. Each owner starts its own sequence.
+	Attachment int
+	CanAttach  bool
+}
+
+// attachment is the Service of a runtime that another process owns. Each client
+// stays with the owner that it found first. Only attach starts a new client.
+type attachment struct {
+	dial   ipc.Dialer
+	client atomic.Pointer[ipc.Client]
+	signIn atomic.Pointer[ipc.Client] // began the last T3 sign-in
+}
+
+// NewAttachment returns a Service that never uses a replacement owner by itself.
+func NewAttachment(dial ipc.Dialer) (model.Service, error) {
+	a := &attachment{dial: dial}
+	return a, a.attach()
+}
+
+func (a *attachment) attach() error {
+	client := ipc.NewClient(a.dial)
+	if err := ipc.EnableSingleOwner(client); err != nil {
+		return err
+	}
+	if former := a.client.Swap(client); former != nil {
+		_ = former.Close(context.Background())
+	}
+	return nil
+}
+
+func (a *attachment) Close(ctx context.Context) error { return a.client.Load().Close(ctx) }
+func (a *attachment) Snapshot(ctx context.Context) (model.Snapshot, error) {
+	return a.client.Load().Snapshot(ctx)
+}
+func (a *attachment) Subscribe(ctx context.Context) (<-chan model.Snapshot, error) {
+	return a.client.Load().Subscribe(ctx)
+}
+func (a *attachment) Execute(ctx context.Context, c model.Command) (model.Snapshot, error) {
+	return a.client.Load().Execute(ctx, c)
+}
+func (a *attachment) History(ctx context.Context) (history.Snapshot, error) {
+	return a.client.Load().History(ctx)
+}
+func (a *attachment) ClearHistory(ctx context.Context) error {
+	return a.client.Load().ClearHistory(ctx)
+}
+func (a *attachment) ExportConfig(ctx context.Context) ([]byte, error) {
+	return a.client.Load().ExportConfig(ctx)
+}
+func (a *attachment) SetupApplication(ctx context.Context, r model.ApplicationRequest) (model.ApplicationResult, error) {
+	return a.client.Load().SetupApplication(ctx, r)
+}
+
+// SetupT3 keeps a sign-in with the client that began it. After another attach it
+// has failed: it ended with the former owner, and the page must forget it.
+func (a *attachment) SetupT3(ctx context.Context, r model.T3Request) (model.T3Result, error) {
+	client := a.client.Load()
+	if r.Action == "authorize" {
+		a.signIn.Store(client)
+	} else if a.signIn.Load() != client {
+		return model.T3Result{Session: r.Session, State: "failed", Failure: "unavailable"}, nil
+	}
+	return client.SetupT3(ctx, r)
+}
+func (a *attachment) Wake(ctx context.Context, r model.WakeRequest) (model.WakeStatus, error) {
+	return a.client.Load().Wake(ctx, r)
 }
 
 // Controller uses one Service. update must return promptly without calling back
@@ -56,17 +123,24 @@ type Controller struct {
 func NewController(ctx context.Context, service model.Service, update func(State)) *Controller {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Controller{service: service, ctx: ctx, cancel: cancel, done: make(chan struct{}), update: update}
-	go c.watch()
+	go c.watch(make(chan error, 1))
 	return c
 }
 
-func (c *Controller) watch() {
+// watch reports once whether it reached the owner. The state shows a failure first.
+func (c *Controller) watch(reached chan<- error) {
 	defer close(c.done)
 	updates, err := c.service.Subscribe(c.ctx)
 	if err != nil {
-		c.disconnect("Owner unavailable; protection is unconfirmed")
+		message := "Owner unavailable; protection is unconfirmed"
+		if _, ok := c.service.(*attachment); ok && !errors.Is(err, model.ErrNoInstance) {
+			message = "Protection is unconfirmed. " + err.Error()
+		}
+		c.disconnect(message)
+		reached <- err
 		return
 	}
+	reached <- nil
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -84,6 +158,7 @@ func (c *Controller) watch() {
 func (c *Controller) disconnect(message string) {
 	c.mu.Lock()
 	c.subscriptionEnded = true
+	_, c.state.CanAttach = c.service.(*attachment)
 	c.mu.Unlock()
 	c.publish(model.Snapshot{}, message, false)
 }
@@ -102,7 +177,9 @@ func (c *Controller) publish(s model.Snapshot, message string, finish bool) {
 	} else {
 		c.state.Connected = false
 	}
-	c.state.Message = message
+	if !finish || !c.subscriptionEnded { // a lost owner stays the reason
+		c.state.Message = message
+	}
 	if finish {
 		c.state.Pending = false
 	}
@@ -150,6 +227,73 @@ func (c *Controller) ExecuteSnapshot(cmd model.Command) (model.Snapshot, error) 
 	}
 	c.publish(s, message, true)
 	return s, err
+}
+
+// Quit stops the runtime, also one of another process, and reports whether the
+// desktop app can end. Without an owner there is nothing to stop, so only the
+// app ends.
+func (c *Controller) Quit() bool {
+	detached := func() (bool, <-chan struct{}) {
+		_, attached := c.service.(*attachment)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.subscriptionEnded || attached && !c.state.Connected, c.done
+	}
+	if alone, _ := detached(); alone {
+		return true
+	}
+	err := c.Execute(model.Command{Operation: "stop"})
+	if err == nil || errors.Is(err, model.ErrStopped) || errors.Is(err, model.ErrNoInstance) {
+		return true
+	}
+	// The stop can be the first to find the loss. Then the subscription ends too.
+	_, done := detached()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
+	alone, _ := detached()
+	return alone
+}
+
+// Attach binds to the current owner after the former one was lost, and waits for
+// the result. It sends no command and is never called without a request of the user.
+func (c *Controller) Attach() error {
+	reached, err := c.begin()
+	if err != nil || reached == nil {
+		return err
+	}
+	return <-reached // without the command lock, so that Quit still works
+}
+
+func (c *Controller) begin() (<-chan error, error) {
+	if !c.command.TryLock() {
+		return nil, model.ErrUnavailable
+	}
+	defer c.command.Unlock()
+	service, ok := c.service.(*attachment)
+	c.mu.Lock()
+	ended := c.subscriptionEnded
+	c.mu.Unlock()
+	if !ok || c.ctx.Err() != nil {
+		return nil, model.ErrUnavailable
+	}
+	if !ended {
+		return nil, nil
+	}
+	<-c.done
+	if err := service.attach(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.subscriptionEnded = false
+	c.state = State{Message: "Connecting; protection is unconfirmed", Attachment: c.state.Attachment + 1}
+	c.done = make(chan struct{})
+	c.update(c.state)
+	c.mu.Unlock()
+	reached := make(chan error, 1)
+	go c.watch(reached)
+	return reached, nil
 }
 
 // Close stops a locally owned runtime, or only detaches an IPC client. Explicit
@@ -210,6 +354,12 @@ func (b *StatusBridge) Mode(mode model.Mode, duration string) (StatusView, error
 	return b.Read(), err
 }
 
+// Attach is the only request that can bind this window to another owner.
+func (b *StatusBridge) Attach() (StatusView, error) {
+	err := b.controller.Attach()
+	return b.Read(), err
+}
+
 const statusOrigin = "http://wails.localhost"
 const statusMethodPrefix = "github.com/omry/snoozap/internal/desktop.StatusBridge."
 
@@ -259,7 +409,7 @@ func StatusMiddleware(next http.Handler) http.Handler {
 			err = decoder.Decode(&call)
 			var extra any
 			if err != nil || decoder.Decode(&extra) != io.EOF || call.Object == nil || *call.Object != 0 || call.Method == nil || *call.Method != 0 || len(call.Args.ID) == 0 || len(call.Args.ID) > 64 ||
-				!(call.Args.Name == statusMethodPrefix+"Read" && len(call.Args.Values) == 0 || call.Args.Name == statusMethodPrefix+"Mode" && len(call.Args.Values) == 2 ||
+				!((call.Args.Name == statusMethodPrefix+"Read" || call.Args.Name == statusMethodPrefix+"Attach") && len(call.Args.Values) == 0 || call.Args.Name == statusMethodPrefix+"Mode" && len(call.Args.Values) == 2 ||
 					(call.Args.Name == statusMethodPrefix+"SetupRead" || call.Args.Name == statusMethodPrefix+"HistoryRead" || call.Args.Name == statusMethodPrefix+"HistoryClear") && len(call.Args.Values) == 0 ||
 					call.Args.Name == statusMethodPrefix+"SetupApply" && len(call.Args.Values) == 2 ||
 					call.Args.Name == statusMethodPrefix+"Startup" && len(call.Args.Values) == 1 ||
@@ -426,7 +576,7 @@ func Run() error {
 	owned := true
 	if errors.Is(err, windows.ErrAlreadyRunning) {
 		owned = false
-		service, err = ipc.NewClient(ipc.Dial), nil
+		service, err = NewAttachment(ipc.Dial)
 	}
 	if err != nil {
 		return err
@@ -455,15 +605,13 @@ func Run() error {
 	})
 	view = newTray(a, func(cmd model.Command) {
 		if cmd.Operation == "stop" {
-			err := controller.Execute(cmd)
-			if err != nil && !errors.Is(err, model.ErrStopped) && !errors.Is(err, model.ErrNoInstance) {
-				return
+			if controller.Quit() {
+				application.InvokeAsync(quit)
 			}
-			application.InvokeAsync(quit)
 			return
 		}
 		_ = controller.Execute(cmd)
-	}, func(custom bool) {
+	}, func() { _ = controller.Attach() }, func(custom bool) {
 		application.InvokeAsync(func() { show(custom) })
 	})
 	controller = NewController(ctx, service, func(s State) {

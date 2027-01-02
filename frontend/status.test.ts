@@ -220,3 +220,20 @@ test("link, form and dropped URL navigation handlers prevent default actions", a
     assert.equal(event.defaultPrevented, true, type);
   }
 });
+test("a lost owner offers an explicit attach, and the new owner starts its own sequence", async t => {
+  const calls: string[] = []; let current: any = view(40, "awake"), attached: any;
+  const { doc, ui, error } = fixture(t, async (_url, init) => {
+    const method = JSON.parse(init.body as string).args.methodName.split(".").at(-1); calls.push(method);
+    if (method === "Attach") { if (!attached) return new Response("", { status: 422 }); current = attached; }
+    return response(current);
+  });
+  await tick(); const button = doc.getElementById("attach") as HTMLButtonElement; assert.equal(button.hidden, true);
+  current = view(40, "awake", { Title: "Owner unavailable" }); current.State.Connected = false; current.State.CanAttach = true; await ui.refresh();
+  assert.equal(button.hidden, false); assert.equal((doc.getElementById("modes") as HTMLFieldSetElement).disabled, true); assert.ok(!calls.includes("Attach"));
+  button.focus(); button.click(); await tick(); await tick(); assert.match(error!.textContent!, /Not attached/); assert.equal(doc.activeElement, button);
+  attached = view(1, "auto"); attached.State.Attachment = 1; button.click(); button.click(); await tick(); await tick();
+  assert.equal(calls.filter(method => method === "Attach").length, 2); assert.equal(doc.getElementById("selected")!.textContent, "Selected: auto"); assert.equal(button.hidden, true); assert.equal(doc.activeElement!.id, "title"); assert.equal(error!.textContent, "");
+  current = view(99, "awake"); await ui.refresh(); assert.equal(doc.getElementById("selected")!.textContent, "Selected: auto", "an answer of the former owner was shown");
+  current = view(1, "auto"); Object.assign(current.State, { Attachment: 1, Connected: false, CanAttach: true }); attached = undefined; await ui.refresh(); button.click(); await tick(); await tick(); assert.match(error!.textContent!, /Not attached/);
+  current = view(1, "auto"); current.State.Attachment = 2; await ui.refresh(); assert.equal(error!.textContent, "", "the failure of a former attach stayed after the tray attached");
+});

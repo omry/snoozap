@@ -135,12 +135,12 @@ type trayView struct {
 	limitations             []*application.MenuItem
 	auto, awake, allow      *application.MenuItem
 	presets                 []*application.MenuItem
-	custom                  *application.MenuItem
+	custom, attach          *application.MenuItem
 	icons                   map[string][]byte
 	icon                    string
 }
 
-func newTray(a *application.App, execute func(model.Command), show func(bool)) *trayView {
+func newTray(a *application.App, execute func(model.Command), attach func(), show func(bool)) *trayView {
 	v := &trayView{tray: a.SystemTray.New(), icons: map[string][]byte{}}
 	for _, kind := range []string{"accepted", "allowed", "unknown", "paused", "failed"} {
 		v.icons[kind] = trayIcon(kind)
@@ -179,6 +179,7 @@ func newTray(a *application.App, execute func(model.Command), show func(bool)) *
 		}
 		v.limitations = append(v.limitations, item)
 	}
+	v.attach = menu.Add("Attach again").OnClick(func(*application.Context) { attach() }).SetHidden(true)
 	menu.Add("Open SnooZap").OnClick(func(*application.Context) { show(false) })
 	menu.Add("Quit SnooZap").OnClick(func(*application.Context) { execute(model.Command{Operation: "stop"}) })
 	v.tray.SetMenu(menu)
@@ -234,6 +235,9 @@ func (v *trayView) render(state State) {
 	}
 	if v.custom.Enabled() != enabled {
 		v.custom.SetEnabled(enabled)
+	}
+	if hidden := !state.CanAttach; v.attach.Hidden() != hidden {
+		v.attach.SetHidden(hidden)
 	}
 	if p.Icon != v.icon {
 		v.tray.SetIcon(v.icons[p.Icon])
