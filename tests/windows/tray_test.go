@@ -385,12 +385,17 @@ await wait(()=>!modes.disabled);
 if(!doc.getElementById('reason').textContent.includes('PRIVATE-FIXTURE-STATUS')||doc.querySelector('.injection'))throw Error('private response/text render');
 submit('1h30m');await wait(()=>!modes.disabled&&doc.getElementById('selected').textContent.includes('Stay awake'));
 let first=await call('Read',[],'native-observe-1');if(first.State.Snapshot.remaining_ms<5390000)throw Error('wrong duration');
-doc.getElementById('cancel').click();if(field.value!==''||doc.activeElement!==field)throw Error('cancel/focus');
+doc.getElementById('cancel').click();if(field.value!==''||!form.hidden)throw Error('cancel');
+doc.dispatchEvent(new Event('snoozap-custom'));if(form.hidden||doc.activeElement!==field)throw Error('custom/focus');
 for(const value of ['invalid','999999999999999999999h']){submit(value);await wait(()=>!modes.disabled&&doc.getElementById('error').textContent.includes('not confirmed'))}
 let unchanged=await call('Read',[],'native-observe-2');if(unchanged.State.Snapshot.deadline!==first.State.Snapshot.deadline)throw Error('invalid/cancel changed deadline');
 submit('150ms');await wait(()=>!modes.disabled&&doc.getElementById('selected').textContent==='Selected: Auto');
 doc.querySelector('[data-mode="allow-sleep"]').click();await wait(()=>!modes.disabled&&doc.getElementById('selected').textContent.includes('Allow sleep'));
 doc.querySelector('[data-mode="auto"]').click();await wait(()=>!modes.disabled&&doc.getElementById('selected').textContent==='Selected: Auto');
+// The smallest window: nothing covers the mode buttons, and the page does not get wider than the window.
+Object.assign(doc.body.style,{width:'324px',height:'361px'});for(const id of ['reason','title'])doc.getElementById(id).textContent='A long text that needs several lines in the smallest window. '.repeat(2);
+const top=modes.getBoundingClientRect().top,panel=doc.getElementById('status-panel');for(const id of ['reason','title'])if(doc.getElementById(id).getBoundingClientRect().bottom>top)throw Error('covered '+id);
+if(panel.scrollWidth>panel.clientWidth)throw Error('wide status');
 await call('Read',[],'fixture-ui-passed');location.href=EXTERNAL_FIXTURE_URL;
 })().catch(async(error)=>{await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':'fixture-ui-failed-'+String(error).slice(0,40),methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.Read',args:[]}})})});
 `
@@ -463,6 +468,15 @@ func TestTrayStatusSeparatesSelectedModeFromAcceptedProtection(t *testing.T) {
 	p := desktop.Describe(desktop.State{Connected: true, Snapshot: model.Snapshot{Mode: model.Awake, Deadline: &deadline, RemainingMS: 60001, Reason: "Manual"}})
 	if !strings.Contains(p.Selected, "1m 01s remaining; then Auto") {
 		t.Fatal("timer rounding or expiry destination", p)
+	}
+	for ms, left := range map[int64]string{1: "1 s", 59000: "59 s", 60000: "1 min", 60001: "2 min", 3540001: "1 h 00 min", 14400000: "4 h 00 min", 7199000: "2 h 00 min", 5400000: "1 h 30 min"} {
+		p := desktop.Describe(desktop.State{Connected: true, Snapshot: model.Snapshot{Mode: model.Awake, Deadline: &deadline, RemainingMS: ms, Reason: "Manual Stay awake"}})
+		if want := "You chose Stay awake · " + left + " left, then Auto"; p.Reason != want || !strings.HasSuffix(p.Tooltip, want) {
+			t.Fatalf("%d ms: %q, want %q", ms, p.Reason, want)
+		}
+	}
+	if p := desktop.Describe(desktop.State{Connected: true, Snapshot: model.Snapshot{Mode: model.AllowSleep, Reason: "Allow sleep releases SnooZap requests; it does not issue Sleep"}}); p.Reason != "You chose Allow sleep. This does not put the computer to sleep now." || p.Icon != "allowed" {
+		t.Fatal("allowed sleep text", p)
 	}
 	p = desktop.Describe(desktop.State{Message: strings.Repeat("\U0001f600\n\t\x00", 100)})
 	if len(utf16.Encode([]rune(p.Tooltip))) > 120 || strings.IndexFunc(p.Tooltip+p.Reason, unicode.IsControl) >= 0 {
@@ -1342,9 +1356,15 @@ Add-Type -AssemblyName UIAutomationTypes
 $root=[System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d)
 $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'duration')
 $input=$null
-for($i=0;$i -lt 80;$i++){$input=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition);if($null -ne $input){break};Start-Sleep -Milliseconds 50}
-if($null -eq $input){throw 'bundled duration field not accessible'}
 $action='%s'
+for($i=0;$i -lt 80;$i++){
+$input=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition);if($null -ne $input){break};Start-Sleep -Milliseconds 50
+if($i -eq 0 -and $action -ne 'check-focus'){ # only the tray opens the custom timer for check-focus
+$opener=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'custom-open')))
+$opener.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+}
+}
+if($null -eq $input){throw 'bundled duration field not accessible'}
 if($action -eq 'focus'){
 $input.SetFocus();for($i=0;$i -lt 40 -and -not $input.Current.HasKeyboardFocus;$i++){Start-Sleep -Milliseconds 50}
 if(-not $input.Current.HasKeyboardFocus){throw 'duration focus failed'}
@@ -1361,8 +1381,8 @@ elseif($action -eq 'cancel'){
 $input.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('2h')
 $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'cancel')
 $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-for($i=0;$i -lt 40 -and $input.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne '';$i++){Start-Sleep -Milliseconds 50}
-if($input.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne ''){throw 'Cancel retained draft'}
+for($i=0;$i -lt 40 -and $null -ne $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'duration')));$i++){Start-Sleep -Milliseconds 50}
+if($i -ge 40){throw 'Cancel did not close the custom timer'}
 }
 else{
 $value=$input.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)

@@ -26,7 +26,7 @@ test("the page shows the owner's list as text and sends one exact request for ea
   await f.open();
   assert.equal(f.root.querySelector("img"), null); assert.match(f.root.querySelector("li").textContent, /<img.*Not seen\. It announces another network address/);
   assert.match(f.root.textContent, /Network: Home\. a reason\. The list is full/); assert.match(f.root.textContent, /its name is announced on the network\. Any device on the network can send the same packet/);
-  assert.match(f.root.querySelectorAll("li")[1].textContent, /LAPTOPAnswers, kept\./); assert.doesNotMatch(f.root.textContent, /asleep|woke /);
+  assert.match(f.root.querySelectorAll("li")[1].textContent, /LAPTOPAnswers, kept\./); assert.doesNotMatch(f.root.textContent, /asleep|woke /); assert.deepEqual([...f.root.querySelectorAll("li")].map(item => item.className), ["", "live"]);
   assert.equal(f.root.querySelectorAll('input:not([type="checkbox"])').length, 0); assert.equal(f.button("Keep LAPTOP").hidden, true);
   const [network, allowed] = f.root.querySelectorAll("input"); assert.deepEqual([network.checked, allowed.checked], [true, false]);
   for (const control of [f.button("Wake LAPTOP"), f.button(`Keep <img src=x onerror="bad()">`.replaceAll('"', '\\"')), f.button("Forget LAPTOP"), network, allowed]) { control.click(); assert.deepEqual([network.checked, allowed.checked], [true, false], "a box shows a wish"); control.click(); assert.equal(f.message(), "Change pending."); assert.ok([...f.root.querySelectorAll("button, input")].every(other => other.getAttribute("aria-disabled") === "true")); await settle(); assert.equal(f.root.querySelector('[aria-disabled="true"]'), null); }

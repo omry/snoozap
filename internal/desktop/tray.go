@@ -45,6 +45,12 @@ func Describe(state State) Presentation {
 		case s.Mode == model.AllowSleep || s.Activity != model.Unknown && s.ConfigurationError == "":
 			p.Title, p.Icon = "Normal sleep allowed", "allowed"
 		}
+		switch p.Reason {
+		case "Manual Stay awake":
+			p.Reason = "You chose Stay awake"
+		case "Allow sleep releases SnooZap requests; it does not issue Sleep":
+			p.Reason = "You chose Allow sleep. This does not put the computer to sleep now."
+		}
 		if s.ConfigurationError != "" {
 			p.Reason = s.ConfigurationError
 		}
@@ -52,9 +58,8 @@ func Describe(state State) Presentation {
 		p.Selected = "Selected: " + mode
 		if s.Deadline != nil {
 			seconds := max(int64(0), (s.RemainingMS+999)/1000)
-			remaining := fmt.Sprintf("%dm %02ds", seconds/60, seconds%60)
-			p.Selected += " · " + remaining + " remaining; then Auto"
-			p.Reason += " · " + remaining + " remaining"
+			p.Selected += fmt.Sprintf(" · %dm %02ds remaining; then Auto", seconds/60, seconds%60)
+			p.Reason += " · " + timeLeft(seconds) + " left, then Auto"
 		}
 	}
 	p.Limitations = limitationText(s.Limitations)
@@ -64,6 +69,18 @@ func Describe(state State) Presentation {
 	p.Tooltip = nativeText("SnooZap · "+p.Title+" · "+p.Reason, 120)
 	p.Reason = nativeText(p.Reason, 160)
 	return p
+}
+
+// timeLeft counts whole minutes, rounded up, until the last minute.
+func timeLeft(seconds int64) string {
+	if seconds < 60 {
+		return fmt.Sprintf("%d s", seconds)
+	}
+	minutes := (seconds + 59) / 60
+	if minutes < 60 {
+		return fmt.Sprintf("%d min", minutes)
+	}
+	return fmt.Sprintf("%d h %02d min", minutes/60, minutes%60)
 }
 
 func unknownHoldReason(s model.Snapshot) string {
@@ -275,6 +292,34 @@ func trayIcon(kind string) []byte {
 			}
 			if dot {
 				im.SetNRGBA(x, y, ink)
+			}
+		}
+	}
+	var data bytes.Buffer
+	_ = png.Encode(&data, im)
+	return data.Bytes()
+}
+
+// appIcon is the window and taskbar icon: a light bolt on a filled square. It carries no status.
+func appIcon() []byte {
+	const size = 64
+	im := image.NewNRGBA(image.Rect(0, 0, size, size))
+	bolt := [][2]int{{38, 8}, {16, 36}, {29, 36}, {25, 56}, {48, 27}, {34, 27}}
+	for y := 2; y < size-2; y++ {
+		for x := 2; x < size-2; x++ {
+			if dx, dy := max(14-x, x-(size-15), 0), max(14-y, y-(size-15), 0); dx*dx+dy*dy > 144 {
+				continue
+			}
+			im.SetNRGBA(x, y, color.NRGBA{R: 79, G: 70, B: 200, A: 255})
+			inside := false
+			for i, a := range bolt {
+				b := bolt[(i+1)%len(bolt)]
+				if (a[1] > y) != (b[1] > y) && x < (b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0] {
+					inside = !inside
+				}
+			}
+			if inside {
+				im.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 			}
 		}
 	}

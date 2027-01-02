@@ -523,12 +523,13 @@ func Run() error {
 		window.Focus()
 		// This is a fixed, data-free focus hint, never a snapshot delivery path.
 		if custom {
-			window.ExecJS("if(location.origin==='http://wails.localhost'){document.getElementById('duration')?.focus()}")
+			window.ExecJS("if(location.origin==='http://wails.localhost'){document.body.dataset.custom='';document.dispatchEvent(new Event('snoozap-custom'))}")
 		}
 	}
 	bridge := &StatusBridge{}
 	a = application.New(application.Options{
 		Name:     "SnooZap",
+		Icon:     appIcon(),
 		Services: []application.Service{application.NewService(bridge)},
 		Assets:   application.AssetOptions{Handler: frontend.Handler(), Middleware: StatusMiddleware},
 		Windows: application.WindowsOptions{
