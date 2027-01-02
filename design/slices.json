@@ -1539,7 +1539,7 @@
         ]
       },
       "display": {
-        "summary": "Windows portable release and integrated acceptance",
+        "summary": "Partly done: package, guides, WebView2 message, full run and physical checks are missing",
         "production": [
           300,
           550
