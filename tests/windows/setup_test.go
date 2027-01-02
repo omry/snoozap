@@ -1506,12 +1506,12 @@ const t3SetupNativeDriver = `
 (async()=>{
 const wait=async(test)=>{for(let i=0;i<400;i++){if(test())return;await new Promise(r=>setTimeout(r,50))}throw Error('T3 UI wait failed')};
 const call=async(name,args=[],id='native-t3')=>{const r=await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':id,methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.'+name,args}})});if(!r.ok)throw Error('binding failed');return r.json()};
-await wait(()=>!document.getElementById('save-configuration').disabled);await call('Mode',['awake','1h']);const before=await call('Read');
+await wait(()=>!document.getElementById('configuration-fields').disabled);await call('Mode',['awake','1h']);const before=await call('Read');
 const press=text=>{const b=[...document.querySelectorAll('button')].find(n=>n.textContent===text);if(!b)throw Error('button missing');b.click()};
 press('Add T3');const input=[...document.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Local T3 MCP endpoint').querySelector('input');input.value=t3FixtureEndpoint;input.dispatchEvent(new Event('input'));press('Authorize T3');
 await wait(()=>document.getElementById('rules-panel').textContent.includes('Verified local environment:'));press('Test T3');await wait(()=>document.getElementById('rules-panel').textContent.includes('T3 is inactive.'));
 if((await call('Read')).State.Snapshot.configuration_revision!==before.State.Snapshot.configuration_revision)throw Error('Test changed config');
-press('Add T3 rule to draft');document.getElementById('save-configuration').click();await wait(()=>document.getElementById('setup-message').textContent.includes('Configuration saved'));
+press('Add T3 rule');document.getElementById('save-configuration').click();await wait(()=>document.getElementById('setup-message').textContent.includes('Configuration saved'));
 const cfg=JSON.parse((await call('SetupRead')).configuration);if(!cfg.probes.t3_1.enabled||!cfg.probes.t3_1.local_environment.startsWith('t3_')||!cfg.rules.some(r=>r.id==='t3_1'&&r.enabled))throw Error('verified T3 rule missing');if((await call('Read')).State.Snapshot.deadline!==before.State.Snapshot.deadline)throw Error('T3 save changed timer');
 await call('Read',[],'setup-fixture-t3-passed');
 })().catch(async()=>{await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':'setup-fixture-t3-failed',methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.Read',args:[]}})})});
@@ -1613,7 +1613,7 @@ const setupNativeDriver = `
 // A hidden window runs timers once a second, so the limit is a time and not a count.
 const wait=async(test)=>{for(const end=Date.now()+6000;Date.now()<end;){if(test())return;await new Promise(r=>setTimeout(r,40))}throw Error('wait '+String(test).replace(/^.*?=>/,''))};
 const call=async(name,args=[],id='native-setup')=>{const r=await fetch('/wails/runtime',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({object:0,method:0,args:{'call-id':id,methodName:'github.com/omry/snoozap/internal/desktop.StatusBridge.'+name,args}})});if(!r.ok)throw Error('binding '+r.status);return r.json()};
-const doc=document;await wait(()=>!doc.getElementById('save-configuration').disabled);
+const doc=document;await wait(()=>!doc.getElementById('configuration-fields').disabled);
 await wait(()=>window.wails?.Call?.ByName);
 let startupState;try{startupState=await window.wails.Call.ByName('github.com/omry/snoozap/internal/desktop.StatusBridge.Startup','read')}catch(error){throw Error('framework startup binding did not reach native read state: '+error)}
 if(!startupState||startupState.ineligible!==true||typeof startupState.registered!=='boolean'||typeof startupState.enabled!=='boolean')throw Error('framework startup binding did not expose the ineligible read state');
@@ -1621,10 +1621,11 @@ if(startupState.enabled&&(!startupState.registered||!startupState.other_location
 await wait(()=>{const text=doc.getElementById('settings-panel').textContent;return text.includes('file name or location cannot be used')||text.includes('turned off in Windows Startup apps')||text.includes('approval is unrecognized')});
 if(doc.getElementById('settings-panel').textContent.includes('Start at sign-in: On'))throw Error('ineligible test executable was falsely reported On');
 await call('Mode',['awake','1h']);const before=await call('Read');
-const control=[...doc.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Rule ID').querySelector('input');
+doc.querySelector('[data-view="rules"]').click();const control=[...doc.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Rule ID').querySelector('input');
+for(let part=control.closest('details');part;part=part.parentElement.closest('details'))part.open=true;
 control.value='native_draft';control.dispatchEvent(new Event('input'));control.focus();control.setSelectionRange(1,4);
 await new Promise(r=>setTimeout(r,2200));if(doc.activeElement!==control||control.value!=='native_draft'||control.selectionStart!==1)throw Error('poll clobbered draft/focus');
-doc.querySelector('[data-view="settings"]').click();const monitor=[...doc.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Monitor rules').querySelector('input');
+doc.querySelector('[data-view="settings"]').click();const monitor=[...doc.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Check rules').querySelector('input');
 monitor.checked=false;monitor.dispatchEvent(new Event('input'));doc.getElementById('save-configuration').click();await wait(()=>doc.getElementById('setup-message').textContent.includes('Configuration saved'));
 const after=await call('Read');if(after.State.Snapshot.mode!=='awake'||after.State.Snapshot.deadline!==before.State.Snapshot.deadline||after.State.Snapshot.monitoring)throw Error('config/timer mismatch');
 doc.querySelector('[data-view="rules"]').click();control.value='';control.dispatchEvent(new Event('input'));doc.getElementById('save-configuration').click();await wait(()=>doc.getElementById('setup-message').textContent.includes('not confirmed'));
@@ -1634,19 +1635,20 @@ const computers=doc.getElementById('computers-panel');doc.querySelector('[data-v
 if(!doc.hidden||computers.querySelector('li'))throw Error('hidden page asked');
 Object.defineProperty(doc,'hidden',{configurable:true,get:()=>false});doc.querySelector('[data-view="history"]').click();doc.querySelector('[data-view="computers"]').click();await wait(()=>doc.querySelector('#computers-panel li')?.textContent.includes('FIXTURENot seen.'));
 doc.querySelector('button[aria-label="Wake FIXTURE"]').click();await wait(()=>doc.querySelector('#computers-panel [role="status"]').textContent.startsWith('FIXTURE: Packets sent.'));delete doc.hidden;
-doc.querySelector('[data-view="history"]').click();const exporting=[...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Export history');await wait(()=>doc.querySelectorAll('#history-panel tbody tr').length>0&&!exporting.disabled);
+doc.querySelector('[data-view="history"]').click();const exporting=[...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Export');await wait(()=>doc.querySelectorAll('#history-panel li').length>0&&exporting.getAttribute('aria-disabled')==='false');
+doc.body.style.width='324px';for(const name of doc.querySelectorAll('#history-panel li span'))if(name.getBoundingClientRect().width<120)throw Error('narrow history');doc.body.style.width='';
 let exported,downloaded=false;const original=URL.createObjectURL;URL.createObjectURL=blob=>{exported=blob;return original.call(URL,blob)};
 const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){const event=new MouseEvent('click',{bubbles:true,cancelable:true});this.dispatchEvent(event);downloaded=this.download==='snoozap-history.json'&&this.href.startsWith('blob:')&&!event.defaultPrevented};
 exporting.click();await wait(()=>downloaded);
 HTMLAnchorElement.prototype.click=click;const data=await exported.text();if(data.includes('opaque-ref')||data.includes('127.0.0.1')||data.includes('/private')||!JSON.parse(data).records.length)throw Error('unsafe export');
-[...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Clear history').click();await wait(()=>doc.querySelector('#history-panel [role="status"]').textContent==='0 records after clear.');
+[...doc.querySelectorAll('#history-panel button')].find(n=>n.textContent==='Clear').click();await wait(()=>doc.querySelector('#history-panel [role="status"]').textContent==='History cleared.');
 if((await call('Read')).State.Snapshot.deadline!==before.State.Snapshot.deadline)throw Error('history changed timer');
 doc.querySelector('[data-view="rules"]').click();doc.getElementById('reload-configuration').click();await wait(()=>doc.getElementById('setup-message').textContent==='Saved configuration loaded.');
 const press=text=>[...doc.querySelectorAll('button')].find(n=>n.textContent===text).click();
 press('Add application');press('Refresh applications');await wait(()=>[...doc.querySelectorAll('label')].find(n=>n.firstChild.textContent==='Executable').querySelector('select').options.length>0);
 press('Test application');await wait(()=>doc.querySelector('#rules-panel section').textContent.includes('Application is running.'));
 if((await call('Read')).State.Snapshot.configuration_revision!==after.State.Snapshot.configuration_revision)throw Error('Test saved settings');
-press('Add application rule to draft');doc.getElementById('save-configuration').click();await wait(()=>doc.getElementById('setup-message').textContent.includes('Configuration saved'));
+press('Add application rule');doc.getElementById('save-configuration').click();await wait(()=>doc.getElementById('setup-message').textContent.includes('Configuration saved'));
 const saved=await call('SetupRead'),cfg=JSON.parse(saved.configuration);if(!cfg.probes.application_1.enabled||!cfg.rules.some(r=>r.id==='application_1'&&r.enabled))throw Error('application rule missing');
 if((await call('Read')).State.Snapshot.deadline!==before.State.Snapshot.deadline)throw Error('application changed timer');
 await call('Read',[],'setup-fixture-passed');

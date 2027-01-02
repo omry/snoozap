@@ -10,57 +10,75 @@
   <script type="module" src="/setup.js"></script>
 </head>
 <body>
+<p id="announcement" class="spoken" aria-live="polite" aria-atomic="true"></p>
+<nav aria-label="Pages">
+  <button type="button" data-view="status" aria-pressed="true" aria-controls="status-panel">Status</button>
+  <button type="button" data-view="rules" aria-pressed="false" aria-controls="rules-panel">Rules</button>
+  <button type="button" data-view="history" aria-pressed="false" aria-controls="history-panel">History</button>
+  <button type="button" data-view="computers" aria-pressed="false" aria-controls="computers-panel">Computers</button>
+  <button type="button" data-view="settings" aria-pressed="false" aria-controls="settings-panel">Settings</button>
+</nav>
 <main>
-  <header><p class="brand">SnooZap</p><h1 id="title" tabindex="-1" aria-live="polite" aria-atomic="true">Connecting…</h1></header>
-  <section aria-label="Current status">
-    <p id="activity" aria-live="polite" aria-atomic="true">Observed activity: Unknown</p>
-    <p id="reason">Protection is unconfirmed</p>
-    <p id="selected">Mode unavailable</p>
-    <p id="request" aria-live="polite" aria-atomic="true">No accepted sleep-prevention request</p>
-    <button type="button" id="attach" aria-describedby="reason" hidden>Attach again</button>
-  </section>
-  <fieldset id="modes" disabled>
-    <legend>Selected mode</legend>
-    <div class="buttons">
-      <button type="button" data-mode="auto" aria-pressed="false">Auto</button>
-      <button type="button" data-mode="awake" aria-pressed="false">Stay awake</button>
-      <button type="button" data-mode="allow-sleep" aria-pressed="false">Allow sleep</button>
-    </div>
-    <div class="buttons" aria-label="Stay awake presets">
-      <button type="button" data-mode="awake" data-duration="15m">15 minutes</button>
-      <button type="button" data-mode="awake" data-duration="1h">1 hour</button>
-      <button type="button" data-mode="awake" data-duration="4h">4 hours</button>
-    </div>
-  </fieldset>
-    <form id="custom" novalidate>
-      <label for="duration">Custom stay-awake duration</label>
-      <p id="duration-help">Use a positive duration, for example 30m or 1h30m. The timer returns to Auto.</p>
-      <input id="duration" name="duration" type="text" autocomplete="off" spellcheck="false" maxlength="100" aria-describedby="duration-help error">
-      <div class="buttons"><button type="submit" disabled>Confirm duration</button><button type="button" id="cancel">Cancel</button></div>
-    </form>
-  <p id="error" role="alert"></p>
-  <nav aria-label="Maintenance views" class="buttons">
-    <button type="button" data-view="rules" aria-pressed="true" aria-controls="rules-panel">Rules</button>
-    <button type="button" data-view="history" aria-pressed="false" aria-controls="history-panel">History</button>
-    <button type="button" data-view="computers" aria-pressed="false" aria-controls="computers-panel">Computers</button>
-    <button type="button" data-view="settings" aria-pressed="false" aria-controls="settings-panel">Settings</button>
-  </nav>
-  <form id="configuration" novalidate>
-    <fieldset id="configuration-fields" disabled>
-      <legend>Configuration draft</legend>
-      <section id="rules-panel" data-panel="rules" aria-label="Rules"></section>
-      <section id="settings-panel" data-panel="settings" aria-label="Settings" hidden></section>
+  <section id="status-panel" data-panel="status" aria-label="Status">
+    <header>
+      <h1 id="title" tabindex="-1">Connecting…</h1>
+      <p id="reason">Protection is unconfirmed</p>
+      <button type="button" id="attach" aria-describedby="reason" hidden>Attach again</button>
+    </header>
+    <fieldset id="modes" disabled>
+      <legend>Mode</legend>
+      <div class="modes">
+        <button type="button" data-mode="auto" aria-pressed="false">Auto</button>
+        <button type="button" data-mode="awake" aria-pressed="false">Stay awake</button>
+        <button type="button" data-mode="allow-sleep" aria-pressed="false">Allow sleep</button>
+      </div>
+      <p id="presets-label">Stay awake for</p>
+      <div class="presets" role="group" aria-labelledby="presets-label">
+        <button type="button" data-mode="awake" data-duration="15m" aria-pressed="false">15 min</button>
+        <button type="button" data-mode="awake" data-duration="1h" aria-pressed="false">1 hour</button>
+        <button type="button" data-mode="awake" data-duration="4h" aria-pressed="false">4 hours</button>
+        <button type="button" id="custom-open" aria-expanded="false" aria-controls="custom">Custom…</button>
+      </div>
     </fieldset>
-    <div class="buttons">
-      <button type="submit" id="save-configuration" disabled>Save all changes</button>
-      <button type="button" id="reload-configuration">Discard drafts and reload</button>
-    </div>
-    <p id="setup-message" role="status" aria-live="polite"></p>
-  </form>
+    <form id="custom" novalidate hidden>
+      <label for="duration">Custom stay-awake duration</label>
+      <input id="duration" name="duration" type="text" autocomplete="off" spellcheck="false" maxlength="100" aria-describedby="duration-help error">
+      <button type="submit" disabled>Confirm duration</button>
+      <button type="button" id="cancel">Cancel</button>
+      <p id="duration-help">For example 30m or 1h30m. The timer returns to Auto.</p>
+    </form>
+    <p id="error" role="alert"></p>
+    <footer>
+      <details>
+        <summary>Details</summary>
+        <p id="activity">Observed activity: Unknown</p>
+        <p id="selected">Mode unavailable</p>
+        <p id="request">No accepted sleep-prevention request</p>
+      </details>
+      <details>
+        <summary>What SnooZap cannot prevent</summary>
+        <ul id="limitations"><li>Runtime limitations unavailable</li></ul>
+      </details>
+      <p>Closing this window keeps SnooZap running in the notification area. To stop it, use Quit SnooZap in its tray menu.</p>
+    </footer>
+  </section>
   <section id="history-panel" data-panel="history" aria-label="History" hidden></section>
   <section id="computers-panel" data-panel="computers" aria-label="Computers" hidden></section>
-  <section aria-labelledby="limitations-title"><h2 id="limitations-title">Limitations</h2><ul id="limitations"><li>Runtime limitations unavailable</li></ul></section>
-  <footer>Closing this window keeps SnooZap running in the notification area. Use Quit SnooZap in its tray menu to stop it.</footer>
+  <form id="configuration" novalidate hidden>
+    <fieldset id="configuration-fields" disabled>
+      <legend>Configuration</legend>
+      <section id="rules-panel" data-panel="rules" aria-label="Rules" hidden><p class="note">Loading…</p></section>
+      <section id="settings-panel" data-panel="settings" aria-label="Settings" hidden><p class="note">Loading…</p></section>
+    </fieldset>
+    <div class="save">
+      <p id="setup-message" role="status" aria-live="polite"></p>
+      <div id="save-controls" hidden>
+        <button type="button" id="reload-configuration">Discard changes</button>
+        <button type="submit" id="save-configuration" disabled>Save</button>
+      </div>
+    </div>
+  </form>
+  <p id="lost" hidden>Owner unavailable. See Status.</p>
 </main>
 </body>
 </html>
