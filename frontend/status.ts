@@ -1,7 +1,7 @@
 type Mode = "auto" | "awake" | "allow-sleep";
 type Activity = "active" | "inactive" | "unknown";
 type View = {
-  State: { Connected: boolean; Pending: boolean; Snapshot: { sequence: number; mode: Mode; activity?: Activity } };
+  State: { Connected: boolean; Pending: boolean; Attachment?: number; CanAttach?: boolean; Snapshot: { sequence: number; mode: Mode; activity?: Activity } };
   Presentation: { Title: string; Reason: string; Selected: string; Request: string; Icon: string; Limitations: string[] };
 };
 type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
@@ -19,8 +19,9 @@ export function mount(doc: Document, fetcher: Fetcher, trustedOrigin: string) {
   const confirm = doc.querySelector<HTMLButtonElement>('#custom button[type="submit"]')!;
   const disable = (value: boolean) => { modes.disabled = value; confirm.disabled = value; };
   const duration = element<HTMLInputElement>("duration");
-  const error = element("error");
-  let sequence = -1, requestID = 0, appliedID = 0, busy = false, stopped = false;
+  const error = element("error"), attach = element<HTMLButtonElement>("attach");
+  const notAttached = "Not attached. See the reason above.";
+  let attachment = 0, sequence = -1, requestID = 0, appliedID = 0, busy = false, stopped = false;
   let pendingRead: AbortController | undefined;
   let pendingCommand: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -36,7 +37,12 @@ export function mount(doc: Document, fetcher: Fetcher, trustedOrigin: string) {
     }
   };
   const render = (view: View, id: number) => {
-    if (stopped || id < appliedID || view.State.Snapshot.sequence < sequence) return;
+    if (stopped || id < appliedID) return;
+    // Another owner starts its own sequence, and only an explicit attach changes the owner.
+    const current = view.State.Attachment ?? 0;
+    if (current < attachment) return;
+    if (current > attachment) { attachment = current; sequence = -1; }
+    if (view.State.Snapshot.sequence < sequence) return;
     appliedID = id;
     sequence = view.State.Snapshot.sequence;
     const p = view.Presentation;
@@ -45,6 +51,9 @@ export function mount(doc: Document, fetcher: Fetcher, trustedOrigin: string) {
     text("selected", p.Selected); text("request", p.Request);
     doc.body.dataset.status = p.Icon;
     disable(busy || !view.State.Connected || view.State.Pending);
+    if (!view.State.CanAttach && doc.activeElement === attach) element("title").focus();
+    attach.hidden = !view.State.CanAttach;
+    if (attach.hidden && error.textContent === notAttached) error.textContent = "";
     for (const button of doc.querySelectorAll<HTMLButtonElement>("button[data-mode]:not([data-duration])")) {
       button.setAttribute("aria-pressed", String(view.State.Connected && button.dataset.mode === view.State.Snapshot.mode));
     }
@@ -56,7 +65,7 @@ export function mount(doc: Document, fetcher: Fetcher, trustedOrigin: string) {
     }
     // Preserve input, selection and focus while snapshots and timers change.
   };
-  async function call(method: "Read" | "Mode", args: string[], signal: AbortSignal) {
+  async function call(method: "Read" | "Mode" | "Attach", args: string[], signal: AbortSignal) {
     const id = ++requestID;
     const response = await fetcher("/wails/runtime", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -109,6 +118,14 @@ export function mount(doc: Document, fetcher: Fetcher, trustedOrigin: string) {
       if (failed && value && !stopped && !doc.hidden) duration.focus();
     }
   }
+  attach.addEventListener("click", async () => {
+    if (busy || stopped || doc.hidden) return;
+    busy = true; error.textContent = ""; pendingRead?.abort(); pendingRead = undefined;
+    const controller = new AbortController(); pendingCommand = controller;
+    try { await call("Attach", [], controller.signal); }
+    catch { if (!stopped) error.textContent = notAttached; }
+    finally { busy = false; pendingCommand = undefined; await refresh(); }
+  });
   for (const button of doc.querySelectorAll<HTMLButtonElement>("button[data-mode]")) {
     button.addEventListener("click", () => void change(button.dataset.mode!, button.dataset.duration));
   }
