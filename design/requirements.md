@@ -18,6 +18,9 @@ prevented and let the user control that behavior.
 Design the whole agreed project. Deliver Windows first, then macOS, then Linux.
 Complete and verify each platform through its user-facing workflows before
 moving to the next platform. macOS includes continued work with the lid closed.
+On 2027-01-02 the owner made one exception: macOS work starts while the last part of
+the Windows work is still open. That part is not waived. The implementation plan lists
+it, and Windows is not delivered before it is complete.
 Waking another SnooZap computer is an optional capability with external prerequisites.
 
 The repository is public at https://github.com/omry/snoozap. The approved
@@ -158,7 +161,8 @@ credentials. Normal sleep prevention must not unlock the machine.
    failure, rather than being reported as confirmed inactivity.
 5. The native UI and TUI expose consistent detection and sleep-prevention state,
    diagnostic history and effective user controls.
-6. Windows behavior is verified end to end before subsequent platform delivery.
+6. Windows behavior is verified end to end before Windows is called delivered, and
+   before Linux work starts.
 7. On supported Macs, work continues with the lid closed under the declared
    operating conditions; unsupported conditions are identified.
 8. A running instance wakes a supported sleeping target on the same local network

@@ -77,12 +77,12 @@ remains in scope; no release publication or hardware acceptance is implied.
 | ↪ Replaced | `snoozap/10` | Optional LAN targets and truthful wake outcomes | 850–1,300 | 850–1,300 |
 | ✅ Done | `snoozap/10.1` | Found and remembered computers, without a network server | 500–750 | 450–800 |
 | ↪ Replaced | `snoozap/10.2` | Wake from CLI, desktop and TUI with truthful results | 450–750 | 400–750 |
-| ⏳ Pending | `snoozap/10.2.1` | Wake from the command line with truthful results | 300–400 | 300–500 |
-| ⏳ Pending | `snoozap/10.2.2` | Computers page in the desktop window and the terminal | 300–450 | 300–500 |
+| ✅ Done | `snoozap/10.2.1` | Wake from the command line with truthful results | 300–400 | 300–500 |
+| ✅ Done | `snoozap/10.2.2` | Computers page in the desktop window and the terminal | 300–450 | 300–500 |
 | — Removed | `snoozap/11` | Wake-only page through existing Tailscale Serve | 700–1,100 | 750–1,150 |
-| ⏳ Pending | `snoozap/20` | Attached desktop app never commands a replacement owner | 40–150 | 80–250 |
+| ✅ Done | `snoozap/20` | Attached desktop app never commands a replacement owner | 40–150 | 80–250 |
 | ↪ Replaced | `snoozap/12` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
-| ⏳ Pending | `snoozap/12.1` | Windows portable release and integrated acceptance | 300–550 | 700–1,100 |
+| ⏳ Pending | `snoozap/12.1` | Partly done: package, guides, WebView2 message, full run and physical checks are missing | 300–550 | 700–1,100 |
 | ⏳ Pending | `snoozap/13` | Mac hardware investigation and owner decision | 0–0 | 0–0 |
 | ↪ Replaced | `snoozap/14` | Mac assertions, local services and menu bar | 700–1,100 | 650–1,050 |
 | ⏳ Pending | `snoozap/14.1` | Mac assertions, local services and menu bar | 700–1,100 | 650–1,050 |
