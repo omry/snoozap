@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -854,6 +856,274 @@ func TestNativeTrayControllerAttachesAndDetachPreservesConsoleOwner(t *testing.T
 	}
 }
 
+func TestStatusGuardAllowsOnlyAPlainAttach(t *testing.T) {
+	for _, c := range []struct {
+		origin string
+		args   []any
+		want   int
+	}{{"http://wails.localhost", nil, http.StatusNoContent}, {"http://wails.localhost", []any{"other"}, http.StatusForbidden}, {"https://evil.test", nil, http.StatusForbidden}} {
+		h := desktop.StatusMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+		r := httptest.NewRequest("POST", "http://wails.localhost/wails/runtime", strings.NewReader(statusCall("Attach", c.args...)))
+		r.Header.Set("Origin", c.origin)
+		r.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		if h.ServeHTTP(out, r); out.Code != c.want {
+			t.Error(c, out.Code)
+		}
+	}
+}
+
+// A replacement owner receives nothing until the user attaches again.
+func TestNativeTrayAttachedToOneOwner(t *testing.T) {
+	requireNative(t)
+	first := launch(t, executable(t), t.TempDir())
+	service, err := desktop.NewAttachment(ipc.Dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, update := trayUpdates()
+	c := desktop.NewController(context.Background(), service, update)
+	t.Cleanup(func() { _ = c.Close() })
+	bridge := desktop.NewStatusBridge(c)
+	waitTray(t, updates, func(s desktop.State) bool { return s.Connected })
+	if _, err := bridge.Mode(model.Awake, ""); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := bridge.Attach(); err != nil || view.State.Attachment != 0 {
+		t.Fatal("a connected app attached again", view, err)
+	}
+	first.stop(t)
+	waitTray(t, updates, func(s desktop.State) bool { return !s.Connected && s.CanAttach })
+	second := launch(t, executable(t), t.TempDir())
+	before := second.status(t, "")
+	if _, err := bridge.Mode(model.Awake, ""); err == nil {
+		t.Error("a mode was sent to the replacement")
+	}
+	if !c.Quit() {
+		t.Error("the app cannot end after its owner was lost")
+	}
+	if _, err := bridge.SetupRead(); err == nil {
+		t.Error("the configuration of the replacement was read")
+	}
+	if _, err := bridge.HistoryClear(); err == nil {
+		t.Error("the History of the replacement was cleared")
+	}
+	if _, err := bridge.Computers(model.WakeRequest{Action: "allow-on"}); err == nil {
+		t.Error("a wake setting was sent to the replacement")
+	}
+	if after := second.status(t, ""); after.Mode != model.Auto || after.ConfigurationRevision != before.ConfigurationRevision {
+		t.Fatal("the replacement changed", after)
+	}
+	if view := bridge.Read(); view.State.Connected || view.Presentation.Title != "Owner unavailable" || !view.State.CanAttach || !strings.Contains(view.Presentation.Reason, "protection is unconfirmed") {
+		t.Fatal(view)
+	}
+	if _, err := bridge.Attach(); err != nil {
+		t.Fatal(err)
+	}
+	s := waitTray(t, updates, func(s desktop.State) bool { return s.Connected })
+	if s.Snapshot.Mode != model.Auto || s.Attachment != 1 || s.CanAttach || s.Message != "" {
+		t.Fatal(s)
+	}
+	if view, err := bridge.Mode(model.Awake, ""); err != nil || view.State.Snapshot.Mode != model.Awake || second.status(t, "").Mode != model.Awake {
+		t.Fatal("the new owner was not controlled", view, err)
+	}
+	second.stop(t)
+	waitTray(t, updates, func(s desktop.State) bool { return !s.Connected && s.CanAttach })
+	// Without an owner the explicit attach fails visibly and can be repeated.
+	if view, err := bridge.Attach(); !errors.Is(err, model.ErrNoInstance) || !view.State.CanAttach {
+		t.Fatal("a missing owner was not reported", view, err)
+	}
+	waitTray(t, updates, func(s desktop.State) bool { return !s.Connected && s.CanAttach && s.Attachment == 2 })
+	if err := c.Close(); err != nil || c.Attach() == nil || bridge.Read().State.Attachment != 2 {
+		t.Fatal("a closed app attached", err)
+	}
+}
+
+// An owner without the check is refused, and the user learns why.
+func TestTrayAttachmentNamesAnIncompatibleOwner(t *testing.T) {
+	service, err := desktop.NewAttachment(func(context.Context) (ipc.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			var size uint32
+			if binary.Read(server, binary.LittleEndian, &size) != nil {
+				return
+			}
+			request := make([]byte, size)
+			if _, err := io.ReadFull(server, request); err != nil {
+				return
+			}
+			var r struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(request, &r)
+			reply := []byte(`{"version":1,"id":"` + r.ID + `","ok":false,"error":{"code":"invalid_request","message":"unsupported operation"}}`)
+			_ = binary.Write(server, binary.LittleEndian, uint32(len(reply)))
+			_, _ = server.Write(reply)
+		}()
+		return client, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, update := trayUpdates()
+	c := desktop.NewController(context.Background(), service, update)
+	t.Cleanup(func() { _ = c.Close() })
+	s := waitTray(t, updates, func(s desktop.State) bool { return s.CanAttach })
+	if reason := desktop.Describe(s).Reason; !strings.Contains(reason, "Protection is unconfirmed") || !strings.Contains(reason, "upgrade SnooZap") {
+		t.Fatal(reason)
+	}
+}
+
+// A slow owner keeps neither Quit nor Close waiting for the explicit attach.
+func TestTrayQuitWorksDuringASlowAttach(t *testing.T) {
+	var slow atomic.Bool
+	dialing := make(chan struct{}, 8)
+	service, err := desktop.NewAttachment(func(ctx context.Context) (ipc.Conn, error) {
+		if !slow.Load() {
+			return nil, model.ErrNoInstance
+		}
+		dialing <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, update := trayUpdates()
+	c := desktop.NewController(context.Background(), service, update)
+	waitTray(t, updates, func(s desktop.State) bool { return s.CanAttach })
+	slow.Store(true)
+	attached := make(chan error, 1)
+	go func() { attached <- c.Attach() }()
+	<-dialing
+	if _, err := desktop.NewStatusBridge(c).Startup("read"); errors.Is(err, model.ErrUnavailable) {
+		t.Error("the waiting attach keeps the command lock")
+	}
+	began := time.Now()
+	if !c.Quit() || time.Since(began) > 2*time.Second {
+		t.Error("the app cannot end while an explicit attach waits", time.Since(began))
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-attached:
+		if err == nil {
+			t.Fatal("a closed app attached")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the attach did not end with the app")
+	}
+}
+
+// signInOwner counts the sign-in requests that reach it.
+type signInOwner struct {
+	model.Service
+	requests atomic.Int32
+}
+
+func (s *signInOwner) SetupT3(_ context.Context, r model.T3Request) (model.T3Result, error) {
+	s.requests.Add(1)
+	return model.T3Result{Session: strings.Repeat("b", 32), State: "authorizing"}, nil
+}
+
+// fakeOwner serves one owner at a time. lose ends its connections.
+func fakeOwner(t *testing.T) (owner *signInOwner, dial ipc.Dialer, replace, lose func()) {
+	owner = &signInOwner{Service: engine.New(context.Background(), &trayPower{}, nil, "")}
+	t.Cleanup(func() { _ = owner.Close(context.Background()) })
+	var mu sync.Mutex
+	ctx, cancel := context.WithCancel(context.Background())
+	id := strings.Repeat("0a", 16)
+	t.Cleanup(func() { mu.Lock(); defer mu.Unlock(); cancel() })
+	dial = func(context.Context) (ipc.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if id == "" {
+			return nil, model.ErrNoInstance
+		}
+		client, server := net.Pipe()
+		go ipc.ServeConn(ctx, server, owner, id)
+		return client, nil
+	}
+	replace = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		cancel()
+		ctx, cancel = context.WithCancel(context.Background())
+		id = strings.Repeat("0b", 16)
+	}
+	// Only new connections fail; the subscription stays open.
+	lose = func() { mu.Lock(); defer mu.Unlock(); id = "" }
+	return owner, dial, replace, lose
+}
+
+func TestTraySignInEndsWithItsOwner(t *testing.T) {
+	owner, dial, replace, _ := fakeOwner(t)
+	service, err := desktop.NewAttachment(dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, update := trayUpdates()
+	c := desktop.NewController(context.Background(), service, update)
+	t.Cleanup(func() { _ = c.Close() })
+	waitTray(t, updates, func(s desktop.State) bool { return s.Connected })
+	bridge := desktop.NewStatusBridge(c)
+	authorize := model.T3Request{Action: "authorize", Endpoint: "http://127.0.0.1:3773/mcp"}
+	r, err := bridge.T3Setup(authorize)
+	if err != nil || r.State != "authorizing" {
+		t.Fatal(r, err)
+	}
+	forget := model.T3Request{Action: "cancel", Session: r.Session}
+	if r, err = bridge.T3Setup(model.T3Request{Action: "status", Session: r.Session}); err != nil || r.State != "authorizing" || owner.requests.Load() != 2 {
+		t.Fatal("the sign-in did not reach its owner", r, err)
+	}
+	replace()
+	waitTray(t, updates, func(s desktop.State) bool { return s.CanAttach })
+	if _, err := bridge.Attach(); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = bridge.T3Setup(forget); err != nil || r.State != "failed" || r.Session != forget.Session || owner.requests.Load() != 2 {
+		t.Fatal("the page cannot forget the sign-in, or the new owner received it", r, err)
+	}
+	if r, err = bridge.T3Setup(authorize); err != nil || r.State != "authorizing" {
+		t.Fatal("no new sign-in after the attach", r, err)
+	}
+}
+
+// The stop can find the lost owner before the subscription ends.
+func TestTrayQuitFindsTheLossFirst(t *testing.T) {
+	_, dial, _, lose := fakeOwner(t)
+	service, err := desktop.NewAttachment(dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, update := trayUpdates()
+	c := desktop.NewController(context.Background(), service, update)
+	t.Cleanup(func() { _ = c.Close() })
+	waitTray(t, updates, func(s desktop.State) bool { return s.Connected })
+	lose()
+	if !c.Quit() {
+		t.Error("the app cannot end when the stop finds the loss")
+	}
+}
+
+func TestTrayOwnedRuntimeNeverAttaches(t *testing.T) {
+	updates, update := trayUpdates()
+	service := engine.New(context.Background(), &trayPower{}, nil, "")
+	c := desktop.NewController(context.Background(), service, update)
+	t.Cleanup(func() { _ = c.Close() })
+	waitTray(t, updates, func(s desktop.State) bool { return s.Connected })
+	if c.Attach() == nil {
+		t.Fatal("a connected app attached")
+	}
+	_ = service.Close(context.Background())
+	s := waitTray(t, updates, func(s desktop.State) bool { return !s.Connected })
+	if s.CanAttach || c.Attach() == nil {
+		t.Fatal("an app with its own runtime offered to attach", s)
+	}
+}
+
 func TestNativeTrayOwnedExternalStopReleasesOwner(t *testing.T) {
 	requireNative(t)
 	trayExe := os.Getenv("SNOOZAP_TRAY_EXE")
@@ -1510,6 +1780,36 @@ func TestNativeTrayProcessMenuActivationAndQuit(t *testing.T) {
 			}
 			if console != nil && console.status(t, "").Mode != model.AllowSleep {
 				t.Fatal("console disagrees with native menu")
+			}
+			if _, menu = open(0x205); trayMenuItemID(menu, "Attach again") != ^uintptr(0) {
+				t.Fatal("a connected app offers to attach")
+			}
+			if console != nil {
+				// The program never commands a replacement before an explicit attach.
+				console.stop(t)
+				console = launch(t, executable(t), t.TempDir())
+				_, menu = open(0x205)
+				var attach uintptr
+				trayEventually(t, "native menu does not offer to attach again", func() bool {
+					attach = trayMenuItemID(menu, "Attach again")
+					return attach != ^uintptr(0) && strings.Contains(trayMenuLabel(menu, 0), "Owner unavailable") && trayCall("GetMenuState", menu, 6, 0x400)&3 != 0
+				})
+				awake := trayCall("GetMenuItemID", menu, 6)
+				trayCall("PostMessageW", hwnd, 0x1f, 0, 0)
+				trayCall("PostMessageW", hwnd, 0x111, awake, 0)
+				time.Sleep(300 * time.Millisecond)
+				if s := console.status(t, ""); s.Mode != model.Auto {
+					t.Fatal("the program commanded a replacement owner", s.Mode)
+				}
+				trayCall("PostMessageW", hwnd, 0x111, attach, 0)
+				_, menu = open(0x205)
+				trayEventually(t, "the explicit attach did not enable the modes", func() bool {
+					return trayMenuItemID(menu, "Attach again") == ^uintptr(0) && trayCall("GetMenuState", menu, 6, 0x400)&3 == 0
+				})
+				invoke(menu, 6)
+				if status(model.Awake); console.status(t, "").Mode != model.Awake {
+					t.Fatal("the new owner was not controlled")
+				}
 			}
 			_, menu = open(0x205)
 			quit := trayMenuItemID(menu, "Quit SnooZap")
